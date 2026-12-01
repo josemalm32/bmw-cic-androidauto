@@ -385,19 +385,25 @@ static int iba_signatures() {
 /* HMI thread: (re)read the CIC language so the next texts follow it. Only after a
  * HmiMain profile matched, and only on a build whose addresses for the MMI proxy are
  * known (E9x, or a profile that translates 0x08be9fb0); otherwise English stays. */
+static void lang_why(int code, const char* why) {   /* each reason logged once */
+    static int logged;
+    if (!g_logs || (logged & (1 << code))) return;
+    logged |= 1 << code; alog(why);
+}
 static void lang_refresh() {
-    if (pthread_self() != g_hmi_tid || !iba_profile_select()) return;
-    if (g_iba_profile != &kIbaProfiles[0] && iba_a(0x08be9fb0UL) == 0x08be9fb0UL) return;
+    if (pthread_self() != g_hmi_tid) { lang_why(0, "CIC language: not the HMI thread"); return; }
+    if (!iba_profile_select()) { lang_why(1, "CIC language: no HmiMain profile"); return; }
+    if (g_iba_profile != &kIbaProfiles[0] && iba_a(0x08be9fb0UL) == 0x08be9fb0UL) { lang_why(2, "CIC language: profile without language addresses"); return; }
     typedef void* (*MmiFactory)(unsigned);
     typedef int (*GetLanguage)(void*, int*);
     void* mmi = ((MmiFactory)iba_a(0x08be9fb0UL))(1);
-    if (!mmi) return;
+    if (!mmi) { lang_why(3, "CIC language: no MMI proxy"); return; }
     void* prop = iba_off(mmi, 0x750);
     unsigned long vp = *(unsigned long*)prop;   /* CCurrentLanguage or its property bases */
     if (vp != iba_a(0x09213980UL) && vp != iba_a(0x09231840UL) && vp != iba_a(0x09231814UL)) { alog("CIC language: unexpected property"); return; }
     int raw = 0;
-    if (!((GetLanguage)iba_a(0x08bea500UL))(prop, &raw)) return;   /* not valid yet */
-    if (raw != g_lang_raw) { g_lang_raw = raw; alog_val("CIC language", raw); }
+    if (!((GetLanguage)iba_a(0x08bea500UL))(prop, &raw)) { lang_why(4, "CIC language: not valid yet"); return; }
+    if (g_logs && raw != g_lang_raw) { g_lang_raw = raw; alog_val("CIC language", raw); }
     g_lang = aap_lang_from_cic(raw);
 }
 static int iba_list(void* proxy, unsigned offset, void* cb, int property = 0) {

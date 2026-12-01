@@ -1,12 +1,13 @@
 /* aapsplash: installer progress screen for the CIC, independent of the HMI.
  *
- * Draws straight into the HMI layer surfaces with the QNX Graphics Framework
- * (libgf.so.1 on the car), the way glgears runs on the CIC with "2 2 3":
- * display 0, layer 2 attached passively, surfaces sid 2 and 3. Both surfaces
- * are painted, so the picture shows whichever one the layer is scanning out.
- * The HMI keeps running and may paint over it; we repaint a few times a second.
+ * Uses its own hardware layer of the QNX Graphics Framework (libgf.so.1 on the
+ * car) with its own surface, so it never fights the HMI for a framebuffer.
+ * Car 2026-12-01: display 1280x480, 8 layers, HMI on layer 2 (main) with sid 3 as
+ * its framebuffer; drawing into sid 3 flickered because the HMI repaints it.
+ * The first free layer from 7 down to 3 is taken (exclusive attach), filled and
+ * enabled; it is disabled and released on exit, so the HMI shows again.
  *
- * Usage: aapsplash [layer sid1 sid2]   (default 2 2 3)
+ * Usage: aapsplash [layer]   (default: first free of 7..3)
  * Progress comes from /tmp/aap_progress, one line: "<pct> <text>"
  *   pct 0..100 -> bar; "ERR <text>" -> red error; "EXIT" -> quit now.
  * After 100 or ERR it stays HOLD_S seconds, then quits; hard limit MAX_S.
@@ -40,12 +41,20 @@ typedef struct { gf_sid_t sid; int w, h; unsigned format, stride; unsigned char 
 
 #define GF_ERR_OK 0
 #define GF_DEVICE_INDEX(n) ((const char *)(n))
-#define GF_LAYER_ATTACH_PASSIVE 1
+#define GF_SURFACE_CREATE_2D_ACCESSIBLE 1
 
 extern int gf_dev_attach(gf_dev_t *, const char *, gf_dev_info_t *);
 extern int gf_display_attach(gf_display_t *, gf_dev_t, unsigned, gf_display_info_t *);
 extern int gf_layer_attach(gf_layer_t *, gf_display_t, unsigned, unsigned);
-extern int gf_surface_attach_by_sid(gf_surface_t *, gf_dev_t, gf_sid_t);
+extern void gf_layer_detach(gf_layer_t);
+extern void gf_layer_enable(gf_layer_t);
+extern void gf_layer_disable(gf_layer_t);
+extern void gf_layer_set_surfaces(gf_layer_t, gf_surface_t *, unsigned);
+extern void gf_layer_set_src_viewport(gf_layer_t, int, int, int, int);
+extern void gf_layer_set_dst_viewport(gf_layer_t, int, int, int, int);
+extern int gf_layer_update(gf_layer_t, unsigned);
+extern int gf_surface_create_layer(gf_surface_t *, gf_layer_t *, int, int, int, int, unsigned, const void *, unsigned);
+extern void gf_surface_free(gf_surface_t);
 extern gf_surface_info_t *gf_surface_get_info(gf_surface_t, gf_surface_info_t *);
 extern int gf_context_create(gf_context_t *);
 extern int gf_context_set_surface(gf_context_t, gf_surface_t);
@@ -142,49 +151,70 @@ static int read_progress(int *pct, int *err, char *msg, int n) {
 }
 
 int main(int argc, char **argv) {
-    unsigned layer = 2; gf_sid_t sid[2] = {2, 3};
-    if (argc >= 4) { layer = atoi(argv[1]); sid[0] = atoi(argv[2]); sid[1] = atoi(argv[3]); }
+    int first = 7, last = 3;
+    if (argc >= 2) first = last = atoi(argv[1]);
     FILE *log = fopen(LOGF, "w");
 #define L(...) do { if (log) { fprintf(log, __VA_ARGS__); fflush(log); } } while (0)
-    gf_dev_t dev; gf_display_t disp; gf_layer_t lay; gf_surface_t surf[2];
-    gf_dev_info_t di; gf_display_info_t dpi; gf_surface_info_t si[2];
-    memset(&di, 0, sizeof di); memset(&dpi, 0, sizeof dpi); memset(si, 0, sizeof si);
-    int rc;
+    gf_dev_t dev; gf_display_t disp; gf_layer_t lay = 0; gf_surface_t surf = 0;
+    gf_dev_info_t di; gf_display_info_t dpi; gf_surface_info_t si;
+    memset(&di, 0, sizeof di); memset(&dpi, 0, sizeof dpi); memset(&si, 0, sizeof si);
+    int rc, li;
     if ((rc = gf_dev_attach(&dev, GF_DEVICE_INDEX(0), &di)) != GF_ERR_OK) { L("dev_attach %d\n", rc); return 1; }
-    L("dev ndisplays=%u flags=%x desc=%s\n", di.ndisplays, di.flags, di.description ? di.description : "-");
+    L("dev ndisplays=%u desc=%s\n", di.ndisplays, di.description ? di.description : "-");
     if ((rc = gf_display_attach(&disp, dev, 0, &dpi)) != GF_ERR_OK) { L("display_attach %d\n", rc); return 1; }
-    L("display %ux%u nlayers=%u main=%u fmt=%x refresh=%d\n", dpi.xres, dpi.yres, dpi.nlayers,
-      dpi.main_layer_index, dpi.format, dpi.refresh);
-    if ((rc = gf_layer_attach(&lay, disp, layer, GF_LAYER_ATTACH_PASSIVE)) != GF_ERR_OK) { L("layer_attach %u: %d\n", layer, rc); return 1; }
-    int n = 0;
-    for (int i = 0; i < 2; ++i) {
-        if ((rc = gf_surface_attach_by_sid(&surf[n], dev, sid[i])) != GF_ERR_OK) { L("surface %u: %d\n", sid[i], rc); continue; }
-        gf_surface_get_info(surf[n], &si[n]);
-        L("surface sid=%u %dx%d fmt=%x stride=%u\n", sid[i], si[n].w, si[n].h, si[n].format, si[n].stride);
-        if (si[n].w <= 0 || si[n].h <= 0) { si[n].w = dpi.xres; si[n].h = dpi.yres; }
-        ++n;
+    int w = dpi.xres, h = dpi.yres;
+    L("display %dx%d nlayers=%u main=%u fmt=%x\n", w, h, dpi.nlayers, dpi.main_layer_index, dpi.format);
+    if (first >= (int)dpi.nlayers) first = dpi.nlayers - 1;
+    for (li = first; li >= last; --li) {
+        if (li == (int)dpi.main_layer_index) continue;
+        if ((rc = gf_layer_attach(&lay, disp, li, 0)) != GF_ERR_OK) { L("layer %d attach %d\n", li, rc); lay = 0; continue; }
+        if ((rc = gf_surface_create_layer(&surf, &lay, 1, 0, w, h, dpi.format, 0, GF_SURFACE_CREATE_2D_ACCESSIBLE)) != GF_ERR_OK) {
+            L("layer %d surface %d\n", li, rc); gf_layer_detach(lay); lay = 0; continue;
+        }
+        break;
     }
-    if (!n) return 1;
-    if ((rc = gf_context_create(&g_ctx)) != GF_ERR_OK) { L("context_create %d\n", rc); return 1; }
-    L("drawing on layer %u, %d surface(s)\n", layer, n);
-    if (log) { fclose(log); log = 0; }
+    if (!lay) { L("no free layer\n"); return 1; }
+    gf_surface_get_info(surf, &si);
+    L("layer %d surface sid=%u %dx%d fmt=%x stride=%u\n", li, si.sid, si.w, si.h, si.format, si.stride);
+    if ((rc = gf_context_create(&g_ctx)) != GF_ERR_OK || gf_context_set_surface(g_ctx, surf) != GF_ERR_OK) {
+        L("context %d\n", rc); gf_surface_free(surf); gf_layer_detach(lay); return 1;
+    }
 
-    int pct = 0, err = 0; char msg[64] = "PLEASE WAIT";
+    int pct = -1, err = 0, shown = 0; char msg[64] = "PLEASE WAIT", last_msg[64] = "";
+    int last_pct = -2, last_err = -1;
     time_t start = time(0), done = 0;
     for (;;) {
-        if (read_progress(&pct, &err, msg, sizeof msg) < 0) break;
+        int p = pct < 0 ? 0 : pct;
+        if (read_progress(&p, &err, msg, sizeof msg) < 0) break;
+        pct = p;
         time_t now = time(0);
         if ((err || pct >= 100) && !done) done = now;
         if (!(err || pct >= 100)) done = 0;
         if ((done && now - done >= HOLD_S) || now - start >= MAX_S) break;
-        for (int i = 0; i < n; ++i) {
-            if (gf_context_set_surface(g_ctx, surf[i]) != GF_ERR_OK) continue;
-            if (gf_draw_begin(g_ctx) != GF_ERR_OK) continue;
-            paint(si[i].w, si[i].h, pct, err, msg);
-            gf_draw_flush(g_ctx);
-            gf_draw_end(g_ctx);
+        if (pct != last_pct || err != last_err || strcmp(msg, last_msg)) {   /* draw only on change */
+            if (gf_draw_begin(g_ctx) == GF_ERR_OK) {
+                paint(w, h, pct, err, msg);
+                gf_draw_flush(g_ctx);
+                gf_draw_end(g_ctx);
+            }
+            if (!shown) {
+                gf_layer_set_surfaces(lay, &surf, 1);
+                gf_layer_set_src_viewport(lay, 0, 0, w - 1, h - 1);
+                gf_layer_set_dst_viewport(lay, 0, 0, w - 1, h - 1);
+                gf_layer_enable(lay);
+                rc = gf_layer_update(lay, 0);
+                L("layer %d enabled, update %d\n", li, rc);
+                shown = 1;
+            }
+            last_pct = pct; last_err = err; strcpy(last_msg, msg);
         }
         usleep(PERIOD_US);
     }
+    gf_layer_disable(lay);
+    gf_layer_update(lay, 0);
+    gf_surface_free(surf);
+    gf_layer_detach(lay);
+    L("layer %d released\n", li);
+    if (log) fclose(log);
     return 0;
 }

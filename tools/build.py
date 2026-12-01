@@ -159,7 +159,9 @@ def build_aapsplash(t, b):
     stubs = b / 'stubs'
     stubs.mkdir(exist_ok=True)
     gf = stub_lib(t, stubs, 'libgf.so.1', {
-        'gf_dev_attach', 'gf_display_attach', 'gf_layer_attach', 'gf_surface_attach_by_sid',
+        'gf_dev_attach', 'gf_display_attach', 'gf_layer_attach', 'gf_layer_detach', 'gf_layer_enable',
+        'gf_layer_disable', 'gf_layer_set_surfaces', 'gf_layer_set_src_viewport', 'gf_layer_set_dst_viewport',
+        'gf_layer_update', 'gf_surface_create_layer', 'gf_surface_free',
         'gf_surface_get_info', 'gf_context_create', 'gf_context_set_surface', 'gf_context_set_fgcolor',
         'gf_draw_begin', 'gf_draw_end', 'gf_draw_rect', 'gf_draw_flush'})
     o = b / 'aapsplash.o'

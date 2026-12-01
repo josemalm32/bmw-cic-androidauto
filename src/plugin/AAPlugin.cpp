@@ -385,19 +385,25 @@ static int iba_signatures() {
 /* HMI thread: (re)read the CIC language so the next texts follow it. Only after a
  * HmiMain profile matched, and only on a build whose addresses for the MMI proxy are
  * known (E9x, or a profile that translates 0x08be9fb0); otherwise English stays. */
+static void lang_why(int code, const char* why) {   /* each reason logged once */
+    static int logged;
+    if (!g_logs || (logged & (1 << code))) return;
+    logged |= 1 << code; alog(why);
+}
 static void lang_refresh() {
-    if (pthread_self() != g_hmi_tid || !iba_profile_select()) return;
-    if (g_iba_profile != &kIbaProfiles[0] && iba_a(0x08be9fb0UL) == 0x08be9fb0UL) return;
+    if (pthread_self() != g_hmi_tid) { lang_why(0, "CIC language: not the HMI thread"); return; }
+    if (!iba_profile_select()) { lang_why(1, "CIC language: no HmiMain profile"); return; }
+    if (g_iba_profile != &kIbaProfiles[0] && iba_a(0x08be9fb0UL) == 0x08be9fb0UL) { lang_why(2, "CIC language: profile without language addresses"); return; }
     typedef void* (*MmiFactory)(unsigned);
     typedef int (*GetLanguage)(void*, int*);
     void* mmi = ((MmiFactory)iba_a(0x08be9fb0UL))(1);
-    if (!mmi) return;
+    if (!mmi) { lang_why(3, "CIC language: no MMI proxy"); return; }
     void* prop = iba_off(mmi, 0x750);
     unsigned long vp = *(unsigned long*)prop;   /* CCurrentLanguage or its property bases */
     if (vp != iba_a(0x09213980UL) && vp != iba_a(0x09231840UL) && vp != iba_a(0x09231814UL)) { alog("CIC language: unexpected property"); return; }
     int raw = 0;
-    if (!((GetLanguage)iba_a(0x08bea500UL))(prop, &raw)) return;   /* not valid yet */
-    if (raw != g_lang_raw) { g_lang_raw = raw; alog_val("CIC language", raw); }
+    if (!((GetLanguage)iba_a(0x08bea500UL))(prop, &raw)) { lang_why(4, "CIC language: not valid yet"); return; }
+    if (g_logs && raw != g_lang_raw) { g_lang_raw = raw; alog_val("CIC language", raw); }
     g_lang = aap_lang_from_cic(raw);
 }
 static int iba_list(void* proxy, unsigned offset, void* cb, int property = 0) {
@@ -886,6 +892,7 @@ static unsigned long g_aux_run[16], g_aux_run_vt[12], g_aux_parcel[16];
 static unsigned long g_aux_mtx[16];
 static int g_aux_mtx_ok = 0, g_aux_pending = 0, g_speech_have = 0;
 static volatile int g_aux_job_connect = 0;
+static volatile int g_aux_job_lang = 0;   /* read the CIC language on the HMI thread */
 static unsigned short g_speech_h = 0;
 static void speech_apply() {
     int want = g_live_disp && g_aa_speech_want && g_aa_speech_want();
@@ -911,6 +918,12 @@ static void aux_cb(void* epoch, int, void* runnable) {
         if (g_aux_job_connect) {
             g_aux_job_connect = 0;
             if (g_app && autoconnect_ready()) { alog("autoconnect"); onConnect(g_app, *reinterpret_cast<const bmw::Parcel*>(g_aux_parcel)); }
+        }
+        if (g_aux_job_lang) {   /* page/button handlers run on a plugin thread: read here */
+            g_aux_job_lang = 0;
+            int before = g_lang;
+            lang_refresh();
+            if (g_lang != before && g_app) status_line(g_app);
         }
         speech_apply();
     }
@@ -1218,7 +1231,8 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
 static void status_line(bmw::PluginApp* app) {
     static const char* const kMode[MODE_COUNT] = {"Normal", "Centred", "Left", "Right", "Stretched", "Full screen"};
     g_iba_keep_audio = file_exists(AAP_AAUDIO_ON);
-    lang_refresh();
+    if (pthread_self() == g_hmi_tid) lang_refresh();
+    else { g_aux_job_lang = 1; aux_queue(); }   /* texts follow once the HMI thread has read it */
     static const char* const kBtnText[] = {"Connect", "Disconnect", "Zoom Mode", "Switch Audio", "Logging", "Autoconnect"};
     for (unsigned i = 0; i < sizeof kBtnText / sizeof kBtnText[0]; ++i) ui(app, MODEL_BTN_FIRST + i, kBtnText[i]);
     char b[128]; unsigned n = put_str(b, 0, tr("Screen: "));

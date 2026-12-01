@@ -24,11 +24,14 @@ Known issues: occasional short audio cuts or video freezes when the DSP is at 10
 
 ## Compatibility
 
-* **Only CIC HIGH with CIC software version C1A.** The plugin calls internal HmiMain
+* **Only CIC HIGH with CIC software version C1A or C16A.** The plugin calls internal HmiMain
   functions at fixed addresses; before using them it compares their code against
   signatures. Known HmiMain builds (`src/plugin/iba_profiles.h`):
   * 9283417A, tested on an E9x (the addresses in the source are for this build);
-  * `CIC_L6_1107_Release B1107-501-1121A Build 11`, tested on an E60 LCI.
+  * `CIC_L6_1107_Release B1107-501-1121A Build 11`, tested on an E60 LCI;
+  * `CIC_L6_1103_Release B1103-500-1048A Build 43` (CIC software C16A, E9x LCI): tested
+    in the car with the release 1.0 binary patched to these addresses; the skip-key
+    addresses and the profile built from source are not tested yet.
 
   If your HmiMain is another build, the plugin touches nothing and shows
   "HmiMain distinto: no compatible"; see [Other HmiMain builds](#other-hmimain-builds).
@@ -228,7 +231,8 @@ To support one:
    image (`memifs2 -o 0x00740000` in `/etc/starter.cfg`). Over telnet, copy the raw
    flash (read only): `cp /dev/fs0 /fs/usb0/fs0.img`. Never copy anything *to*
    `/dev/fs0*`.
-2. `python tools/hmi_profile.py --extract fs0.img HmiMain`
+2. `python tools/hmi_profile.py --extract fs0.img HmiMain` (a dump of the partition
+   `/dev/fs0p2` works too)
 3. `python tools/hmi_profile.py HmiMain --name "E.. ..."`: it finds the 47 code
    fingerprints (masking literal-pool addresses), resolves repeated ones with the
    shift of their neighbours, moves the data addresses by the measured data shift and
@@ -236,8 +240,21 @@ To support one:
 4. Add the output to `src/plugin/iba_profiles.h`, rename its `kXlat_X` / `kSigFix_X`
    tables (e.g. `kXlatE61`, `kSigFixE61`) and add a line to `kIbaProfiles`.
 
+If step 3 reports a fingerprint as not found or ambiguous, or a data address it cannot
+check, the build is more than a shifted copy (another CIC software version). Find those
+addresses by hand (disassembly, memory dump of the running HmiMain) and give each one
+with `--pin 0xOLD=0xNEW`: the tool then completes the table, takes the vtables from
+their symbols where the data did not move by one shift, and marks the pinned lines.
+It also warns about fingerprints it took by their position; check those lines too.
+
 At run time the plugin uses the first profile whose fingerprints all match; with
 logs ON, `plugin.log` shows `HmiMain profile ...`.
+
+Another CIC software version is more than a shift. In C16A the code moved in blocks
+by different amounts (27 KB to 165 KB) and one of the 47 functions has different
+code, so its fingerprint is not in that HmiMain. The C16A profile was first mapped by
+hand; `hmi_profile.py` now reproduces it with three `--pin` values (`0x08d6ebbc`,
+`0x08d6ed6c`, `0x091fda28`). Its `SigFix` table holds the bytes of that function in C16A.
 
 ## License
 

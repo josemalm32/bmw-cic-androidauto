@@ -25,11 +25,15 @@ Problemas conocidos: algún corte o congelación breve de imagen cuando el DSP v
 
 ## Compatibilidad
 
-* **Solo CIC HIGH con software del CIC versión C1A.** El plugin llama a funciones
+* **Solo CIC HIGH con software del CIC versión C1A o C16A.** El plugin llama a funciones
   internas de HmiMain por dirección fija; antes de usarlas compara su código con
   firmas. Versiones de HmiMain conocidas (`src/plugin/iba_profiles.h`):
   * 9283417A, probada en un E9x (las direcciones del código son de esta versión);
-  * `CIC_L6_1107_Release B1107-501-1121A Build 11`, probada en un E60 LCI.
+  * `CIC_L6_1107_Release B1107-501-1121A Build 11`, probada en un E60 LCI;
+  * `CIC_L6_1103_Release B1103-500-1048A Build 43` (software del CIC C16A, E9x LCI):
+    probada en el coche con el binario de la versión 1.0 parcheado con estas
+    direcciones; las direcciones de las teclas skip y el perfil compilado desde el
+    código fuente aún no están probados.
 
   Si tu HmiMain es otra versión, el plugin no toca nada y muestra
   "HmiMain distinto: no compatible"; ver [Otras versiones de HmiMain](#otras-versiones-de-hmimain).
@@ -237,7 +241,8 @@ unos KB. Para soportar una:
    imagen de arranque (`memifs2 -o 0x00740000` en `/etc/starter.cfg`). Por telnet,
    copia la flash en bruto (solo lectura): `cp /dev/fs0 /fs/usb0/fs0.img`. Nunca
    copies nada *a* `/dev/fs0*`.
-2. `python tools/hmi_profile.py --extract fs0.img HmiMain`
+2. `python tools/hmi_profile.py --extract fs0.img HmiMain` (también sirve una copia de
+   la partición `/dev/fs0p2`)
 3. `python tools/hmi_profile.py HmiMain --name "E.. ..."`: busca las 47 huellas de
    código (ignorando las direcciones de los literal pools), resuelve las repetidas con
    el desplazamiento de sus vecinas, mueve las direcciones de datos según el
@@ -246,8 +251,23 @@ unos KB. Para soportar una:
 4. Añade la salida a `src/plugin/iba_profiles.h`, renombra sus tablas `kXlat_X` /
    `kSigFix_X` (p. ej. `kXlatE61`, `kSigFixE61`) y añade una línea a `kIbaProfiles`.
 
+Si el paso 3 da una huella como no encontrada o ambigua, o una dirección de datos que
+no puede comprobar, esa versión es más que una copia desplazada (otra versión del
+software del CIC). Busca esas direcciones a mano (desensamblado, volcado de memoria del
+HmiMain en marcha) y pásalas con `--pin 0xANTIGUA=0xNUEVA`: la herramienta completa
+entonces la tabla, toma las vtables de sus símbolos donde los datos no se movieron con
+un único desplazamiento y marca las líneas fijadas. También avisa de las huellas que
+tomó por su posición; revisa esas líneas.
+
 En marcha, el plugin usa el primer perfil cuyas huellas coinciden todas; con los logs
 activados, `plugin.log` muestra `HmiMain profile ...`.
+
+Otra versión del software del CIC es más que un desplazamiento. En C16A el código se
+movió por bloques en cantidades distintas (de 27 KB a 165 KB) y una de las 47
+funciones tiene código distinto, así que su huella no está en ese HmiMain. El perfil
+C16A se mapeó primero a mano; ahora `hmi_profile.py` lo reproduce con tres `--pin`
+(`0x08d6ebbc`, `0x08d6ed6c`, `0x091fda28`). Su tabla `SigFix` contiene los bytes de esa
+función en C16A.
 
 ## Licencia
 

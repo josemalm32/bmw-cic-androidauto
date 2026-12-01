@@ -136,6 +136,8 @@ static ring_hdr *g_ring;                  /* set in live() */
 static volatile uint32_t g_drain_since;   /* now_us() low 32 bits at resync, 0 = no drain pending */
 static int g_fresh;                       /* fresh starts done in this DSP session */
 static uint32_t g_last_shown, g_over_since, g_last_trigger;
+static volatile int32_t g_last_delay;     /* display delay of the last newly shown frame (us), for STAT */
+static volatile uint32_t g_t1_msgs, g_shown_new; /* DSP time updates / newly shown frames, for STAT */
 static void fresh_start_check(void)
 {
     if (!g_clk) { g_fresh = 0; return; }
@@ -147,6 +149,7 @@ static void backlog_watch(const unsigned char *b, unsigned n)
 {
     uint32_t now, elapsed, shown45, shown, since; int32_t delay;
     if (!g_clk || n < 24) return;
+    g_t1_msgs++;
     now = (uint32_t)now_us(); elapsed = now - (uint32_t)g_clk_us;
     memcpy(&shown45, b + 20, 4);
     if (!shown45 || shown45 == g_last_shown) return;          /* only when a new frame is shown */
@@ -154,6 +157,7 @@ static void backlog_watch(const unsigned char *b, unsigned n)
     shown = (uint32_t)((uint64_t)shown45 * 1000u / 45u);       /* 45 kHz -> us */
     if (shown > elapsed + 1000000u) return;                     /* implausible */
     delay = (int32_t)(elapsed - shown);
+    g_last_delay = delay; g_shown_new++;
     since = g_drain_since;
     if (since) {                                                /* resync pending */
         if (now - since >= 2700000u) { g_drain_since = 0; lg("DRAIN %d (timeout)", (int)delay); return; }

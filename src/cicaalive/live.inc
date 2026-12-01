@@ -261,12 +261,13 @@ static int live_once(ring_hdr *r, uint32_t vlead)
         }
         if (now - last_stat > 5000000u) {
             last_stat = now;
-            lg("STAT frames=%lu bytes=%lu skipped=%lu ring_in=%u ring_drop=%u dsp_err=%d | audio %s fr=%lu media=%lu voice=%lu under=%lu aw=%u/%u/%u act=%u%u%u | aac codec=%u real=%lu sil=%lu skip=%lu",
+            lg("STAT frames=%lu bytes=%lu skipped=%lu ring_in=%u ring_drop=%u dsp_err=%d | audio %s fr=%lu media=%lu voice=%lu under=%lu aw=%u/%u/%u act=%u%u%u | aac codec=%u real=%lu sil=%lu skip=%lu | disp t1=%u new=%u shown=%u ms delay=%d ms",
                frames, bytes, skipped, (unsigned)r->frames_in, (unsigned)r->frames_drop, d.errors, fmt_name(g_fmt),
                g_aframes, g_amix_media, g_amix_voice, g_aunder,
                g_ar ? (unsigned)g_ar->wpos[0] : 0, g_ar ? (unsigned)g_ar->wpos[1] : 0, g_ar ? (unsigned)g_ar->wpos[2] : 0,
                g_ar ? (unsigned)g_ar->active[0] : 0, g_ar ? (unsigned)g_ar->active[1] : 0, g_ar ? (unsigned)g_ar->active[2] : 0,
-               g_ar ? (unsigned)g_ar->codec0 : 0, g_aac_real, g_aac_sil, g_aac_skip);
+               g_ar ? (unsigned)g_ar->codec0 : 0, g_aac_real, g_aac_sil, g_aac_skip,
+               (unsigned)g_t1_msgs, (unsigned)g_shown_new, (unsigned)((uint64_t)g_last_shown * 1000u / 45000u), (int)(g_last_delay / 1000));
         }
         if (rp == wp) {
             if (waiting_idr && now - last_idr_req > 3000000u) { r->want_idr = 1; last_idr_req = now; }

@@ -98,12 +98,12 @@ static int same(const char *a, const char *b)
 static unsigned be32(const unsigned char *p) { return (unsigned)p[0] << 24 | (unsigned)p[1] << 16 | (unsigned)p[2] << 8 | p[3]; }
 static void put_be32(unsigned char *p, unsigned v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
 
-static int patch(const char *out)
+static int patch(const char *out, const char *src)
 {
     unsigned char *img; long n; int fd, i, k; char tmp[256];
     const struct DspPatch *kPatch = 0; int npatch = 0;
-    fd = open(ORIG, O_RDONLY);
-    if (fd < 0) { printf("PATCH open %s err=%d\n", ORIG, errno); return 1; }
+    fd = open(src, O_RDONLY);
+    if (fd < 0) { printf("PATCH open %s err=%d\n", src, errno); return 1; }
     n = lseek(fd, 0, SEEK_END); lseek(fd, 0, SEEK_SET);
     for (k = 0; k < N_OF(kImages); k++)
         if (n == kImages[k].size) { kPatch = kImages[k].p; npatch = kImages[k].n; printf("PATCH image %s\n", kImages[k].name); break; }
@@ -142,12 +142,20 @@ int main(int argc, char **argv)
     int rc;
     setvbuf(stdout, NULL, _IONBF, 0);
     if (!strcmp(mode, "verify") && argc > 3) return same(argv[2], argv[3]);
-    if (!strcmp(mode, "patch") && argc > 2) return patch(argv[2]);
+    /* patch <out> [src]: src defaults to the car's own image. C13 test builds pass the
+       E9x 4.05 image shipped on the stick (dsp_e9x.bin) instead. */
+    if (!strcmp(mode, "patch") && argc > 2) return patch(argv[2], argc > 3 ? argv[3] : ORIG);
     if (!strcmp(mode, "linked") && argc > 2) return linked(argv[2]);
     if (!strcmp(mode, "on") && argc > 2) {
         struct stat a, b;
         if (!linked(argv[2])) { printf("DSP_ALREADY_LINKED\n"); return 0; }
-        if (stat(argv[2], &a) || stat(ORIG, &b) || a.st_size != b.st_size) { printf("DSP_IMAGE_MISSING_OR_SIZE\n"); return 1; }
+        if (stat(argv[2], &a) || stat(ORIG, &b)) { printf("DSP_IMAGE_MISSING_OR_SIZE\n"); return 1; }
+        if (a.st_size != b.st_size) {   /* another known image (E9x 4.05 on a C13) is allowed */
+            int k, ok = 0;
+            for (k = 0; k < N_OF(kImages); k++) if (a.st_size == kImages[k].size) ok = 1;
+            if (!ok) { printf("DSP_IMAGE_MISSING_OR_SIZE\n"); return 1; }
+            printf("DSP_FOREIGN_IMAGE size=%ld (car %ld)\n", (long)a.st_size, (long)b.st_size);
+        }
         rc = pathmgr_symlink(argv[2], ORIG);
         printf("DSP_LINK rc=%d errno=%d\n", rc, rc ? errno : 0);
         if (rc) return 4;

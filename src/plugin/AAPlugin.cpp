@@ -74,6 +74,7 @@ int open(const char*, int, ...);
 int write(int, const void*, unsigned int);
 int close(int);
 int read(int, void*, unsigned int);
+long lseek(int, long, int);
 int unlink(const char*);
 int mkdir(const char*, int);
 int access(const char*, int);
@@ -560,6 +561,9 @@ static int live_spawn() {
     /* argv[3] "c13": the 2010 C13 DSP (3.40) logs StartRefClk / first PTS at debug levels 30..60
        (E9x 4.05: 10), so cicaalive must raise the DSP debug level to see the clock start. */
     const char* dsp = g_iba_profile && g_iba_profile->xlat == kXlatC13 ? "c13" : "";
+    /* c13d test: the E9x 4.05 image (2363004 bytes) linked on a C13 logs like an E9x. */
+    if (*dsp) { int fd = open(AAP_DSP_IMG, 0); long n = fd >= 0 ? lseek(fd, 0, 2) : -1; if (fd >= 0) close(fd);
+      if (n == 2363004L) { dsp = ""; alog("DSP image E9x 4.05 on C13"); } }
     g_dsp_pid = spawnl(P_NOWAIT, AAP_LIVE, AAP_LIVE, "live", g_logs ? AAP_LOGDIR "/cicaalive.log" : "", dsp, (char*)0);
     alog_val("cicaalive pid", g_dsp_pid);
     if (g_dsp_pid <= 0) { g_dsp_pid = 0; return 0; }

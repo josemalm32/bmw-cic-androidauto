@@ -93,7 +93,10 @@ for N in geomzoom geomwide; do
  [ -f "$DIR/$N.txt" ] && { rm -f "$DIR/$N.txt"; echo "SETTING_REMOVED $N.txt (geometry is built in)"; }
 done
 # DSP image: always rebuilt from the car's own copy, installed only if different
-"$V" patch /tmp/aap_dsp.bin || { echo DSP_PATCH_FAILED_UNKNOWN_DSP_IMAGE; flush; exit 83; }
+# C13 test builds ship the E9x 4.05 DSP image (AAP/dsp_e9x.bin): patched and used instead.
+DSRC=
+[ -f "$PAY/dsp_e9x.bin" ] && { DSRC="$PAY/dsp_e9x.bin"; echo "DSP_SOURCE E9x image from the stick"; }
+"$V" patch /tmp/aap_dsp.bin $DSRC || { echo DSP_PATCH_FAILED_UNKNOWN_DSP_IMAGE; flush; exit 83; }
 inst /tmp/aap_dsp.bin "$DIR/dvd_dm642_aa.bin" 644 || { flush; exit 83; }
 rm -f /tmp/aap_dsp.bin
 

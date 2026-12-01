@@ -192,6 +192,11 @@ def main():
         'dspload': build_dspload(t, b),
         'AAPlugin.so': build_plugin(t, b),
     }
+    # C13 test builds only: AAP_DSP_E9X=<E9x 4.05 dvd_dm642.bin> ships that image as
+    # AAP/dsp_e9x.bin; the installer patches it and links it instead of the car's own.
+    # BMW firmware: never in a public release.
+    if os.environ.get('AAP_DSP_E9X'):
+        files['dsp_e9x.bin'] = Path(os.environ['AAP_DSP_E9X'])
     usb = out / 'usb'
     if usb.exists():
         shutil.rmtree(usb)

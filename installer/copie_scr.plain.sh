@@ -15,7 +15,7 @@
 #  4. Reboots the CIC only if something changed (so it never loops).
 # Its own report goes to the stick only: AAINSTALL.TXT.
 # Progress is shown on the CIC screen by AAP/aapsplash (independent of the HMI,
-# draws on layer 2); it reads /tmp/aap_progress and quits on its own.
+# shows its own layer-manager displayable); it reads /tmp/aap_progress and quits on its own.
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
 export PATH
 umask 022
@@ -37,7 +37,7 @@ trap 'RC=$?; if [ "$RC" != 0 ]; then prog "ERR ERROR $RC - SEE AAINSTALL.TXT"; s
 date 2>/dev/null
 prog "2 STARTING"
 if [ -f "$PAY/aapsplash" ]; then
- cp "$PAY/aapsplash" /tmp/aapsplash && chmod 755 /tmp/aapsplash && { /tmp/aapsplash </dev/null >/dev/null 2>&1 & echo "SPLASH_STARTED"; }
+ cp "$PAY/aapsplash" /tmp/aapsplash && chmod 755 /tmp/aapsplash && { LD_LIBRARY_PATH=/usr/lib:/lib:/lib/dll:/proc/boot:$LD_LIBRARY_PATH /tmp/aapsplash </dev/null >/dev/null 2>&1 & echo "SPLASH_STARTED"; }
 fi
 
 # ---- 1. logs CIC -> stick ----

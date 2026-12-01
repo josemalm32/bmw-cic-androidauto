@@ -1,13 +1,18 @@
 /* aapsplash: installer progress screen for the CIC, independent of the HMI.
  *
- * Uses its own hardware layer of the QNX Graphics Framework (libgf.so.1 on the
- * car) with its own surface, so it never fights the HMI for a framebuffer.
- * Car 2026-12-01: display 1280x480, 8 layers, HMI on layer 2 (main) with sid 3 as
- * its framebuffer; drawing into sid 3 flickered because the HMI repaints it.
- * The first free layer from 7 down to 3 is taken (exclusive attach), filled and
- * enabled; it is disabled and released on exit, so the HMI shows again.
+ * Asks the CIC's layer manager (usr/bin/layermanager, client library
+ * libproject_qnxapp_collect_srvlayermanager_client.so) for a displayable of its own,
+ * as the HMI (cid 256) and the AA/DVD video (cid 28) get theirs:
+ *   lmgrComponentConnect -> lmgrRegisterDisplayable(cid, w, h, 0) -> lmgrGetVfb
+ *   -> draw into that surface with libgf (by sid) -> lmgrUpdateVfb
+ *   -> lmgrShowDisplayables({cid}); on exit lmgrShowDisplayables({256}) gives the
+ *   screen back to the HMI (as the plugin does after AA) and the cid is unregistered.
+ * Car 2026-12-01: drawing into the HMI's own surface flickered (the HMI repaints it)
+ * and gf_layer_attach fails on layers 3-7 (GF_ERR_IODISPLAY: the manager owns them).
+ * Client calls from the disassembly of the car library: 0 = OK; GetVfb fills
+ * {uid, sid, alpha sid}; cids 0x200/0x201/0x210/0x211 are reserved.
  *
- * Usage: aapsplash [layer]   (default: first free of 7..3)
+ * Usage: aapsplash [cid]   (default 300)
  * Progress comes from /tmp/aap_progress, one line: "<pct> <text>"
  *   pct 0..100 -> bar; "ERR <text>" -> red error; "EXIT" -> quit now.
  * After 100 or ERR it stays HOLD_S seconds, then quits; hard limit MAX_S.
@@ -25,7 +30,6 @@ typedef unsigned gf_sid_t;
 typedef unsigned gf_color_t;
 typedef struct _gf_dev *gf_dev_t;
 typedef struct _gf_display *gf_display_t;
-typedef struct _gf_layer *gf_layer_t;
 typedef struct _gf_surface *gf_surface_t;
 typedef struct _gf_context *gf_context_t;
 
@@ -41,20 +45,9 @@ typedef struct { gf_sid_t sid; int w, h; unsigned format, stride; unsigned char 
 
 #define GF_ERR_OK 0
 #define GF_DEVICE_INDEX(n) ((const char *)(n))
-#define GF_LAYER_ATTACH_PASSIVE 1
-#define GF_SURFACE_CREATE_2D_ACCESSIBLE 1
-
 extern int gf_dev_attach(gf_dev_t *, const char *, gf_dev_info_t *);
 extern int gf_display_attach(gf_display_t *, gf_dev_t, unsigned, gf_display_info_t *);
-extern int gf_layer_attach(gf_layer_t *, gf_display_t, unsigned, unsigned);
-extern void gf_layer_detach(gf_layer_t);
-extern void gf_layer_enable(gf_layer_t);
-extern void gf_layer_disable(gf_layer_t);
-extern void gf_layer_set_surfaces(gf_layer_t, gf_surface_t *, unsigned);
-extern void gf_layer_set_src_viewport(gf_layer_t, int, int, int, int);
-extern void gf_layer_set_dst_viewport(gf_layer_t, int, int, int, int);
-extern int gf_layer_update(gf_layer_t, unsigned);
-extern int gf_surface_create_layer(gf_surface_t *, gf_layer_t *, int, int, int, int, unsigned, const void *, unsigned);
+extern int gf_surface_attach_by_sid(gf_surface_t *, gf_dev_t, gf_sid_t);
 extern void gf_surface_free(gf_surface_t);
 extern gf_surface_info_t *gf_surface_get_info(gf_surface_t, gf_surface_info_t *);
 extern int gf_context_create(gf_context_t *);
@@ -64,6 +57,14 @@ extern int gf_draw_begin(gf_context_t);
 extern void gf_draw_end(gf_context_t);
 extern int gf_draw_rect(gf_context_t, int, int, int, int);
 extern int gf_draw_flush(gf_context_t);
+
+extern int lmgrComponentConnect(void);
+extern int lmgrComponentDisconnect(void);
+extern int lmgrRegisterDisplayable(int cid, int w, int h, int flags);
+extern int lmgrUnregisterDisplayable(int cid);
+extern int lmgrGetVfb(int cid, int out[3]);
+extern int lmgrUpdateVfb(int cid);
+extern int lmgrShowDisplayables(int *cids, int n, int display);
 
 #define PROGRESS "/tmp/aap_progress"
 #define LOGF "/tmp/aap_splash.log"
@@ -151,40 +152,32 @@ static int read_progress(int *pct, int *err, char *msg, int n) {
     return 0;
 }
 
+#define HMI_CID 256
+
 int main(int argc, char **argv) {
-    int first = 7, last = 3;
-    if (argc >= 2) first = last = atoi(argv[1]);
+    int cid = argc >= 2 ? atoi(argv[1]) : 300;
     FILE *log = fopen(LOGF, "w");
 #define L(...) do { if (log) { fprintf(log, __VA_ARGS__); fflush(log); } } while (0)
-    gf_dev_t dev; gf_display_t disp; gf_layer_t lay = 0; gf_surface_t surf = 0;
+    gf_dev_t dev; gf_display_t disp; gf_surface_t surf = 0;
     gf_dev_info_t di; gf_display_info_t dpi; gf_surface_info_t si;
     memset(&di, 0, sizeof di); memset(&dpi, 0, sizeof dpi); memset(&si, 0, sizeof si);
-    int rc, li;
+    int rc, vfb[3] = {-1, -1, -1};
     if ((rc = gf_dev_attach(&dev, GF_DEVICE_INDEX(0), &di)) != GF_ERR_OK) { L("dev_attach %d\n", rc); return 1; }
-    L("dev ndisplays=%u desc=%s\n", di.ndisplays, di.description ? di.description : "-");
     if ((rc = gf_display_attach(&disp, dev, 0, &dpi)) != GF_ERR_OK) { L("display_attach %d\n", rc); return 1; }
     int w = dpi.xres, h = dpi.yres;
     L("display %dx%d nlayers=%u main=%u fmt=%x\n", w, h, dpi.nlayers, dpi.main_layer_index, dpi.format);
-    if (first >= (int)dpi.nlayers) first = dpi.nlayers - 1;
-    for (li = first; li >= last; --li) {
-        if (li == (int)dpi.main_layer_index) continue;
-        /* Car: exclusive attach fails with GF_ERR_IODISPLAY (2) on every layer (the CIC's
-         * layermanager owns them); a passive attach may still take our own surface. */
-        if ((rc = gf_layer_attach(&lay, disp, li, 0)) != GF_ERR_OK) {
-            L("layer %d attach %d, trying passive\n", li, rc);
-            if ((rc = gf_layer_attach(&lay, disp, li, GF_LAYER_ATTACH_PASSIVE)) != GF_ERR_OK) { L("layer %d passive %d\n", li, rc); lay = 0; continue; }
-        }
-        if ((rc = gf_surface_create_layer(&surf, &lay, 1, 0, w, h, dpi.format, 0, GF_SURFACE_CREATE_2D_ACCESSIBLE)) != GF_ERR_OK) {
-            L("layer %d surface %d\n", li, rc); gf_layer_detach(lay); lay = 0; continue;
-        }
-        break;
+    if ((rc = lmgrComponentConnect()) != 0) { L("lmgrComponentConnect %d\n", rc); return 1; }
+    if ((rc = lmgrRegisterDisplayable(cid, w, h, 0)) != 0) { L("lmgrRegisterDisplayable(%d) %d\n", cid, rc); lmgrComponentDisconnect(); return 1; }
+    rc = lmgrGetVfb(cid, vfb);
+    L("cid %d registered, GetVfb %d uid=%d sid=%d alpha=%d\n", cid, rc, vfb[0], vfb[1], vfb[2]);
+    int ok = rc == 0 && (rc = gf_surface_attach_by_sid(&surf, dev, (gf_sid_t)vfb[1])) == GF_ERR_OK;
+    if (ok) {
+        gf_surface_get_info(surf, &si);
+        L("surface sid=%u %dx%d fmt=%x stride=%u\n", si.sid, si.w, si.h, si.format, si.stride);
+        if (si.w > 0 && si.h > 0) { w = si.w; h = si.h; }
+        ok = (rc = gf_context_create(&g_ctx)) == GF_ERR_OK && (rc = gf_context_set_surface(g_ctx, surf)) == GF_ERR_OK;
     }
-    if (!lay) { L("no free layer\n"); return 1; }
-    gf_surface_get_info(surf, &si);
-    L("layer %d surface sid=%u %dx%d fmt=%x stride=%u\n", li, si.sid, si.w, si.h, si.format, si.stride);
-    if ((rc = gf_context_create(&g_ctx)) != GF_ERR_OK || gf_context_set_surface(g_ctx, surf) != GF_ERR_OK) {
-        L("context %d\n", rc); gf_surface_free(surf); gf_layer_detach(lay); return 1;
-    }
+    if (!ok) { L("surface/context %d\n", rc); lmgrUnregisterDisplayable(cid); lmgrComponentDisconnect(); return 1; }
 
     int pct = -1, err = 0, shown = 0; char msg[64] = "PLEASE WAIT", last_msg[64] = "";
     int last_pct = -2, last_err = -1;
@@ -203,24 +196,22 @@ int main(int argc, char **argv) {
                 gf_draw_flush(g_ctx);
                 gf_draw_end(g_ctx);
             }
+            rc = lmgrUpdateVfb(cid);
             if (!shown) {
-                gf_layer_set_surfaces(lay, &surf, 1);
-                gf_layer_set_src_viewport(lay, 0, 0, w - 1, h - 1);
-                gf_layer_set_dst_viewport(lay, 0, 0, w - 1, h - 1);
-                gf_layer_enable(lay);
-                rc = gf_layer_update(lay, 0);
-                L("layer %d enabled, update %d\n", li, rc);
+                int cids[1] = {cid};
+                int rs = lmgrShowDisplayables(cids, 1, 0);
+                L("UpdateVfb %d, ShowDisplayables(%d) %d\n", rc, cid, rs);
                 shown = 1;
             }
             last_pct = pct; last_err = err; strcpy(last_msg, msg);
         }
         usleep(PERIOD_US);
     }
-    gf_layer_disable(lay);
-    gf_layer_update(lay, 0);
+    if (shown) { int hmi[1] = {HMI_CID}; rc = lmgrShowDisplayables(hmi, 1, 0); L("ShowDisplayables(%d) %d\n", HMI_CID, rc); }
     gf_surface_free(surf);
-    gf_layer_detach(lay);
-    L("layer %d released\n", li);
+    rc = lmgrUnregisterDisplayable(cid);
+    L("Unregister %d\n", rc);
+    lmgrComponentDisconnect();
     if (log) fclose(log);
     return 0;
 }

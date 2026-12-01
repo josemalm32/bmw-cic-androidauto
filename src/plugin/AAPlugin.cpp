@@ -1220,8 +1220,8 @@ static void status_line(bmw::PluginApp* app) {
     lang_refresh();
     char b[128]; unsigned n = put_str(b, 0, tr("Screen: "));
     n = put_str(b, n, tr(kMode[screen_mode()]));
-    n = put_str(b, n, g_iba_keep_audio ? " | AA Audio" : " | BT Audio");
-    if (file_exists(AAP_AUTO_ON)) n = put_str(b, n, " | Auto");
+    n = put_str(b, n, tr(g_iba_keep_audio ? " | AA Audio" : " | BT Audio"));
+    if (file_exists(AAP_AUTO_ON)) n = put_str(b, n, tr(" | Auto"));
     if (g_logs) n = put_str(b, n, tr(" | Logs ON"));
     b[n] = 0;
     ui(app, MODEL_SCREEN, b);

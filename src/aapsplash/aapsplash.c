@@ -170,7 +170,19 @@ int main(int argc, char **argv) {
     if ((rc = lmgrRegisterDisplayable(cid, w, h, 0)) != 0) { L("lmgrRegisterDisplayable(%d) %d\n", cid, rc); lmgrComponentDisconnect(); return 1; }
     rc = lmgrGetVfb(cid, vfb);
     L("cid %d registered, GetVfb %d uid=%d sid=%d alpha=%d\n", cid, rc, vfb[0], vfb[1], vfb[2]);
-    int ok = rc == 0 && (rc = gf_surface_attach_by_sid(&surf, dev, (gf_sid_t)vfb[1])) == GF_ERR_OK;
+    /* Car log: GetVfb -> {311, -1, 10}; which word is the surface sid is not known, so try
+       every non-negative one (first word first) and log each attempt. */
+    int ok = 0;
+    if (rc == 0) {
+        static const int order[3] = {0, 2, 1};
+        for (int k = 0; k < 3 && !ok; k++) {
+            int cand = vfb[order[k]];
+            if (cand < 0) continue;
+            rc = gf_surface_attach_by_sid(&surf, dev, (gf_sid_t)cand);
+            L("attach sid %d (word %d) -> %d\n", cand, order[k], rc);
+            ok = rc == GF_ERR_OK;
+        }
+    }
     if (ok) {
         gf_surface_get_info(surf, &si);
         L("surface sid=%u %dx%d fmt=%x stride=%u\n", si.sid, si.w, si.h, si.format, si.stride);

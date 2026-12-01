@@ -307,6 +307,7 @@ static int iba_sig_ok(const IbaProfile* p, unsigned long a, const unsigned char*
     return 1;
 }
 /* First profile whose anchors and marshal fingerprints all match the running HmiMain. */
+static void put_file(const char* path, const char* text);
 static const IbaProfile* iba_profile_select() {
     if (g_iba_profile_done) return g_iba_profile;
     g_iba_profile_done = 1;
@@ -315,8 +316,9 @@ static const IbaProfile* iba_profile_select() {
         int bad = 0;
         for (unsigned i = 0; !bad && i < IBA_N(kIbaAnchors); ++i) bad = !iba_sig_ok(pr, kIbaAnchors[i].address, kIbaAnchors[i].bytes);
         for (unsigned i = 0; !bad && i < IBA_N(kIbaMarshalSigs); ++i) bad = !iba_sig_ok(pr, kIbaMarshalSigs[i].address, kIbaMarshalSigs[i].bytes);
-        if (!bad) { g_iba_profile = pr; return pr; }
+        if (!bad) { g_iba_profile = pr; put_file(AAP_HMI_PROFILE, pr->name); return pr; }
     }
+    put_file(AAP_HMI_PROFILE, "UNKNOWN");   /* installer then copies the flash to the stick */
     return 0;
 }
 static int auto_busy_control();

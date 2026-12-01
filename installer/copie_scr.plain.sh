@@ -108,9 +108,35 @@ for N in geomzoom geomwide; do
 done
 prog "45 PATCHING DSP"
 # DSP image: always rebuilt from the car's own copy, installed only if different
-"$V" patch /tmp/aap_dsp.bin || { echo DSP_PATCH_FAILED_UNKNOWN_DSP_IMAGE; flush; exit 83; }
+# Unknown image: copy the car's DSP image to the stick (AADUMP/) so support can be added.
+dump() {   # dump SRC NAME: copy to the stick once, keep an existing copy
+ mkdir -p "$USB/AADUMP"
+ if [ -f "$USB/AADUMP/$2" ]; then echo "DUMP_EXISTS AADUMP/$2"; return 0; fi
+ if cp "$1" "$USB/AADUMP/$2.part" && mv -f "$USB/AADUMP/$2.part" "$USB/AADUMP/$2"; then
+  echo "DUMP_COPIED $1 -> AADUMP/$2"; ls -l "$USB/AADUMP/$2"
+ else rm -f "$USB/AADUMP/$2.part"; echo "DUMP_FAILED $1 (stick full?)"; fi
+ flush
+}
+if ! "$V" patch /tmp/aap_dsp.bin; then
+ echo DSP_PATCH_FAILED_UNKNOWN_DSP_IMAGE
+ prog "46 COPYING DSP IMAGE TO USB"
+ dump /mnt/EFS_RO/DSP/DM642/dvd_dm642.bin dvd_dm642.bin
+ flush; exit 83
+fi
 inst /tmp/aap_dsp.bin "$DIR/dvd_dm642_aa.bin" 644 || { flush; exit 83; }
 rm -f /tmp/aap_dsp.bin
+
+# ---- 2a'. unknown HmiMain: the plugin wrote hmi_profile.txt = UNKNOWN at its last run.
+# HmiMain is not a file on the CIC (it lives in the second boot image), so the raw flash
+# is copied (read only): tools/hmi_profile.py --extract fs0.img HmiMain
+if [ -f "$DIR/hmi_profile.txt" ]; then
+ read HP < "$DIR/hmi_profile.txt"
+ echo "HMI_PROFILE $HP"
+ if [ "$HP" = UNKNOWN ]; then
+  prog "50 COPYING HMI FLASH TO USB"
+  dump /dev/fs0 fs0.img
+ fi
+fi
 
 # ---- 2b. plugin on flash ----
 prog "70 INSTALLING PLUGIN"

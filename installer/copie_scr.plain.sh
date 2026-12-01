@@ -126,17 +126,13 @@ fi
 inst /tmp/aap_dsp.bin "$DIR/dvd_dm642_aa.bin" 644 || { flush; exit 83; }
 rm -f /tmp/aap_dsp.bin
 
-# ---- 2a'. unknown HmiMain: the plugin wrote hmi_profile.txt = UNKNOWN at its last run.
+# ---- 2a'. flash copy for HmiMain support: always (once per stick, an existing copy is kept).
 # HmiMain is not a file on the CIC (it lives in the second boot image), so the raw flash
 # is copied (read only): tools/hmi_profile.py --extract fs0.img HmiMain
-if [ -f "$DIR/hmi_profile.txt" ]; then
- read HP < "$DIR/hmi_profile.txt"
- echo "HMI_PROFILE $HP"
- if [ "$HP" = UNKNOWN ]; then
-  prog "50 COPYING HMI FLASH TO USB"
-  dump /dev/fs0 fs0.img
- fi
-fi
+# hmi_profile.txt (written by the plugin) says which profile matched at its last run.
+[ -f "$DIR/hmi_profile.txt" ] && { read HP < "$DIR/hmi_profile.txt"; echo "HMI_PROFILE $HP"; }
+prog "50 COPYING FLASH TO USB"
+dump /dev/fs0 fs0.img
 
 # ---- 2b. plugin on flash ----
 prog "70 INSTALLING PLUGIN"

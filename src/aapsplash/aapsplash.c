@@ -41,6 +41,7 @@ typedef struct { gf_sid_t sid; int w, h; unsigned format, stride; unsigned char 
 
 #define GF_ERR_OK 0
 #define GF_DEVICE_INDEX(n) ((const char *)(n))
+#define GF_LAYER_ATTACH_PASSIVE 1
 #define GF_SURFACE_CREATE_2D_ACCESSIBLE 1
 
 extern int gf_dev_attach(gf_dev_t *, const char *, gf_dev_info_t *);
@@ -167,7 +168,12 @@ int main(int argc, char **argv) {
     if (first >= (int)dpi.nlayers) first = dpi.nlayers - 1;
     for (li = first; li >= last; --li) {
         if (li == (int)dpi.main_layer_index) continue;
-        if ((rc = gf_layer_attach(&lay, disp, li, 0)) != GF_ERR_OK) { L("layer %d attach %d\n", li, rc); lay = 0; continue; }
+        /* Car: exclusive attach fails with GF_ERR_IODISPLAY (2) on every layer (the CIC's
+         * layermanager owns them); a passive attach may still take our own surface. */
+        if ((rc = gf_layer_attach(&lay, disp, li, 0)) != GF_ERR_OK) {
+            L("layer %d attach %d, trying passive\n", li, rc);
+            if ((rc = gf_layer_attach(&lay, disp, li, GF_LAYER_ATTACH_PASSIVE)) != GF_ERR_OK) { L("layer %d passive %d\n", li, rc); lay = 0; continue; }
+        }
         if ((rc = gf_surface_create_layer(&surf, &lay, 1, 0, w, h, dpi.format, 0, GF_SURFACE_CREATE_2D_ACCESSIBLE)) != GF_ERR_OK) {
             L("layer %d surface %d\n", li, rc); gf_layer_detach(lay); lay = 0; continue;
         }

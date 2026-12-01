@@ -1,6 +1,7 @@
 #!/bin/ksh
 # AAPlugin installer for the BMW CIC HIGH. Runs from the USB stick at CIC boot
-# (the CIC executes /fs/usb0/copie_scr.sh, encoded, only during boot).
+# (the CIC executes /fs/usb0/copie_scr.sh, encoded, when the stick is plugged
+# in after the CIC has fully started; a stick already in at boot is not run).
 #
 #  1. Copies existing AAPlugin logs from the CIC to the stick (AALOGS/) and
 #     deletes them from the CIC.

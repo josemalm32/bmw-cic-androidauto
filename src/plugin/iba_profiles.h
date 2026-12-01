@@ -244,9 +244,13 @@ static const IbaXlat kXlatF10[] = {
     {0x08b64d18UL, 0x08b63eacUL},
     {0x08b65790UL, 0x08b64924UL},
     {0x08b6964cUL, 0x08b687e0UL},
+    {0x08b9358cUL, 0x08b92720UL}, /* key getter, moves with handler (signature checked) */
+    {0x08b935dcUL, 0x08b92770UL}, /* key handler, _ZTVN17CPxyCECenterStack15CPushButtonSkipE slot 8 */
     {0x08b9d1b0UL, 0x08b9c344UL},
     {0x08b9d308UL, 0x08b9c49cUL},
     {0x08b9d460UL, 0x08b9c5f4UL},
+    {0x08ba0b60UL, 0x08b9fcf4UL}, /* key getter, moves with handler (signature checked) */
+    {0x08ba0bb0UL, 0x08b9fd44UL}, /* key handler, _ZTVN22CPxyControlElementsMFL14CSearchSwitch1E slot 8 */
     {0x08ce0fc4UL, 0x08ce013cUL},
     {0x08ce111cUL, 0x08ce0294UL},
     {0x08ce135cUL, 0x08ce04d4UL},
@@ -273,13 +277,13 @@ static const IbaXlat kXlatF10[] = {
     {0x08d60098UL, 0x08d5f0d8UL},
     {0x08d6ebbcUL, 0x08d6dbfcUL},
     {0x08d6ed6cUL, 0x08d6ddacUL},
-    {0x091fda28UL, 0x091fb8dcUL},
-    {0x09207650UL, 0x09205504UL},
-    {0x0920cbbcUL, 0x0920aa70UL},
-    {0x0922767cUL, 0x09225530UL},
-    {0x092276c0UL, 0x09225574UL},
-    {0x09227ab4UL, 0x09225968UL},
-    {0x0922d2b8UL, 0x0922b16cUL},
+    {0x091fda28UL, 0x091fb8dcUL}, /* data (static, not verifiable by type) */
+    {0x09207650UL, 0x09205504UL}, /* vtable N18CPxyAuxiliaryInput16CSelectVideoFileE */
+    {0x0920cbbcUL, 0x0920aa70UL}, /* vtable N20CPxyConnectionMaster24CBuildHighSyncConnectionE */
+    {0x0922767cUL, 0x09225530UL}, /* vtable N25CPxyVideoConnectionMaster22CRemoveVideoConnectionE */
+    {0x092276c0UL, 0x09225574UL}, /* vtable N25CPxyVideoConnectionMaster21CBuildVideoConnectionE */
+    {0x09227ab4UL, 0x09225968UL}, /* vtable N13CPxyVideoSink11CStartVideoE */
+    {0x0922d2b8UL, 0x0922b16cUL}, /* vtable 16CHmiExecutorTask */
 };
 
 static const IbaSigFix kSigFixF10[] = {

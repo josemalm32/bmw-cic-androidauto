@@ -1,6 +1,7 @@
 #!/bin/ksh
 # AAPlugin installer for the BMW CIC HIGH. Runs from the USB stick at CIC boot
-# (the CIC executes /fs/usb0/copie_scr.sh, encoded, only during boot).
+# (the CIC executes /fs/usb0/copie_scr.sh, encoded, when the stick is plugged
+# in after the CIC has fully started; a stick already in at boot is not run).
 #
 #  1. Copies existing AAPlugin logs from the CIC to the stick (AALOGS/) and
 #     deletes them from the CIC.
@@ -13,6 +14,8 @@
 #     backing it up to the stick (AALEGACY/).
 #  4. Reboots the CIC only if something changed (so it never loops).
 # Its own report goes to the stick only: AAINSTALL.TXT.
+# Progress is shown on the CIC screen by AAP/aapsplash (independent of the HMI,
+# shows its own layer-manager displayable); it reads /tmp/aap_progress and quits on its own.
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
 export PATH
 umask 022
@@ -28,9 +31,17 @@ V=/tmp/aap_dspload
 echo "AAPlugin installer @VERSION@" > "$LOG" || exit 80
 exec >> "$LOG" 2>&1
 flush() { /bin/sync 2>/dev/null; sync 2>/dev/null; }
+prog() { echo "$*" > /tmp/aap_progress; }
+# Any exit with an error code shows it on screen (the splash then quits by itself).
+trap 'RC=$?; if [ "$RC" != 0 ]; then prog "ERR ERROR $RC - SEE AAINSTALL.TXT"; sleep 3; fi; cp /tmp/aap_splash.log "$USB/AASPLASH.TXT" 2>/dev/null; flush' EXIT
 date 2>/dev/null
+prog "2 STARTING"
+if [ -f "$PAY/aapsplash" ]; then
+ cp "$PAY/aapsplash" /tmp/aapsplash && chmod 755 /tmp/aapsplash && { LD_LIBRARY_PATH=/usr/lib:/lib:/lib/dll:/proc/boot:$LD_LIBRARY_PATH /tmp/aapsplash </dev/null >/dev/null 2>&1 & echo "SPLASH_STARTED"; }
+fi
 
 # ---- 1. logs CIC -> stick ----
+prog "5 SAVING LOGS"
 if [ -d "$DIR/logs" ]; then
  mkdir -p "$USB/AALOGS"
  for F in "$DIR"/logs/*; do
@@ -44,6 +55,7 @@ fi
 cp "$PAY/dspload" "$V" && chmod 755 "$V" || { echo NO_HELPER; flush; exit 81; }
 "$V" verify "$V" "$PAY/dspload" || { echo HELPER_BAD; flush; exit 81; }
 CHANGED=0
+prog "10 CHECKING FILES"
 # inst SRC DST MODE: copy only if different, verify, atomic rename
 inst() {
  if "$V" verify "$2" "$1"; then echo "SAME $2"; return 0; fi
@@ -57,7 +69,9 @@ inst() {
 
 # ---- 2a. HDD files ----
 mkdir -p "$DIR" || { echo NO_HDD_DIR; flush; exit 82; }
+prog "20 INSTALLING LIBCICAA"
 inst "$PAY/libcicaa.so" "$DIR/libcicaa.so" 644 || { flush; exit 82; }
+prog "30 INSTALLING CICAALIVE"
 inst "$PAY/cicaalive" "$DIR/cicaalive" 755 || { flush; exit 82; }
 inst "$PAY/dspload" "$DIR/dspload" 755 || { flush; exit 82; }
 if [ -f "$USB/AAHU.CRT" ] && [ -f "$USB/AAHU.KEY" ]; then
@@ -92,12 +106,14 @@ done
 for N in geomzoom geomwide; do
  [ -f "$DIR/$N.txt" ] && { rm -f "$DIR/$N.txt"; echo "SETTING_REMOVED $N.txt (geometry is built in)"; }
 done
+prog "45 PATCHING DSP"
 # DSP image: always rebuilt from the car's own copy, installed only if different
 "$V" patch /tmp/aap_dsp.bin || { echo DSP_PATCH_FAILED_UNKNOWN_DSP_IMAGE; flush; exit 83; }
 inst /tmp/aap_dsp.bin "$DIR/dvd_dm642_aa.bin" 644 || { flush; exit 83; }
 rm -f /tmp/aap_dsp.bin
 
 # ---- 2b. plugin on flash ----
+prog "70 INSTALLING PLUGIN"
 PCHG=0
 for S in so xml manifest; do "$V" verify "$TARGET/AAPlugin.$S" "$PAY/AAPlugin.$S" || PCHG=1; done
 LCHG=0
@@ -147,10 +163,14 @@ done
 ls -l "$TARGET" "$DIR"
 flush
 if [ "$CHANGED" = 1 ]; then
- echo "INSTALLED_REBOOTING"; flush
+ echo "INSTALLED_REBOOTING"
+ prog "100 DONE - RESTARTING CIC"
+ sleep 4
+ cp /tmp/aap_splash.log "$USB/AASPLASH.TXT" 2>/dev/null; flush
  "$DIR/dspload" sysreboot
 else
  echo "UP_TO_DATE_NO_REBOOT"
+ prog "100 ALREADY UP TO DATE"
 fi
 flush
 exit 0

@@ -536,7 +536,8 @@ static int dispatch(aa_t *a, int *stage, char *summary, size_t sn)
             /* RELEASE=4 -> LOSS=3, GAIN_TRANSIENT=2, GAIN_NAVI=3 -> guidance=7. */
             state=focus==4?3:focus==3?7:(unsigned)focus;
             pb_u(&r,1,state);
-            a->lg("AA audio focus request=%lu state=%u",focus,state);
+            a->lg("AA audio focus request=%lu state=%u (usb_media=%d speech_want=%d)",focus,state,g_usb_media,g_speech_want);
+            hexline(a, "AA audio focus body", b, n);
             return send_msg(a,CH_CONTROL,0,M_AUDIO_FOCUS_RESP,r.b,r.n)!=0;
         }
         case M_NAV_FOCUS_REQ:

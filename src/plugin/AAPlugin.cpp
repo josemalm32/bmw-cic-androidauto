@@ -896,12 +896,17 @@ static volatile int g_aux_job_lang = 0;   /* read the CIC language on the HMI th
 static unsigned short g_speech_h = 0;
 static void speech_apply() {
     int want = g_live_disp && g_aa_speech_want && g_aa_speech_want();
-    if (want == g_speech_have || !g_iba_cm) return;
+    if (want == g_speech_have) return;
+    if (!g_iba_cm) {                                   /* MICDBG: route can never come up */
+        static int warned = 0;
+        if (!warned) { warned = 1; alog_val("speech: 0x31 wanted but no IBA connection manager", want); }
+        return;
+    }
     typedef int (*Connection)(void*, unsigned short, unsigned short);
     if (want) {
         g_speech_h = (unsigned short)iba_handle();
         int rc = ((Connection)iba_a(0x08b9d308UL))(iba_off(g_iba_cm, 0x6c8), g_speech_h, 0x31);
-        g_speech_have = 1; alog_val("speech: request 0x31", rc);
+        g_speech_have = 1; alog_val("speech: request 0x31", rc); alog_val("speech: handle", g_speech_h);
     } else {
         int rc = ((Connection)iba_a(0x08b9d460UL))(iba_off(g_iba_cm, 0x760), g_speech_h, 0x31);
         g_speech_have = 0; alog_val("speech: release 0x31", rc);

@@ -115,10 +115,11 @@ typedef char delegate_must_be_two_words[sizeof(Handler) == 8 ? 1 : -1];
 enum {
     ACTION_BACK_MAIN = 3,          /* hmiAction -> page 10 */
     ACTION_CONNECT = 181, ACTION_ZOOM = 185, ACTION_LOGS = 204, ACTION_DISCONNECT = 187,
-    ACTION_AUDIO = 189, ACTION_AUTO = 191,
+    ACTION_AUDIO = 189, ACTION_AUTO = 191, ACTION_DAYNIGHT = 205,
     MODEL_STATUS = 182,            /* connection status text (kept, no label on the page) */
-    MODEL_SCREEN = 186,
-    MODEL_BTN_FIRST = 240,         /* 240..245: button labels, same order as kBtnText */            /* "Screen: <mode>[ | Logs ON]" line */
+    MODEL_SCREEN = 186,            /* "Screen: <mode>[ | Logs ON]" line */
+    MODEL_BTN_FIRST = 240,         /* 240..245: button labels, same order as kBtnText */
+    MODEL_DAYNIGHT = 246,          /* Day/Night button label: "Day/Night: <mode>" */
     PAGE_MAIN = 10, PAGE_MAIN_FIRST = 11,
     AA_SCREEN = 210, AA_KEYS = 211,
     EVENT_OPEN_AA = 202, EVENT_MAIN = 206
@@ -578,6 +579,94 @@ static void screen_mode_next() {
         full_files(m == MODE_FULL);
         if (g_aa_busy && g_aa_busy() && g_aa_input) { g_aa_input(CICAA_IN_BYEBYE, 0, 0); alog("Full screen changed: new session"); }
     }
+}
+/* Day/Night mode (Day/Night button), daynight.txt: "day", "night", "car", or "aa"
+ * (default, no file). libcicaa announces the NIGHT_DATA sensor at service discovery for
+ * every mode but "aa"; the plugin then reports the state with CICAA_IN_NIGHT (fixed, or
+ * the car's own day/night from the HMI vehicle proxy). */
+enum { DN_AA = 0, DN_DAY = 1, DN_NIGHT = 2, DN_CAR = 3 };
+static int daynight_mode() {
+    int f = open(AAP_DAYNIGHT_TXT, 0);
+    if (f < 0) return DN_AA;
+    char b[16]; int n = read(f, b, sizeof b - 1); close(f);
+    int i = 0; while (i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n')) ++i;
+    if (i >= n) return DN_AA;
+    char c = (char)(b[i] | 0x20);
+    return c == 'd' ? DN_DAY : c == 'n' ? DN_NIGHT : c == 'c' ? DN_CAR : DN_AA;
+}
+static void daynight_write(int m) {
+    static const char* const kTxt[4] = {"aa\n", "day\n", "night\n", "car\n"};
+    if (m == DN_AA) { unlink(AAP_DAYNIGHT_TXT); return; }
+    int f = open(AAP_DAYNIGHT_TXT, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (f < 0) return;
+    unsigned n = 0; while (kTxt[m][n]) ++n;
+    write(f, kTxt[m], n); close(f);
+}
+/* Car day/night: CPxyVehicle::CDayNight_ChangeOver (static RE, HmiMain 9283417A E9x only,
+ * 04_analysis/DAYNIGHT_RE_2026-12-02.md). Proxy getter 0x08cc72e8(0), property at +0x320c,
+ * vptr 0x09225728, valid flag +0x64, value +0x7c (expected 1 day / 2 night, as the NBT
+ * dayNightChangeOver signal; logged raw so the car can confirm). The getter is called once
+ * on the HMI thread (button / page focus / Connect); the poll thread only reads two words.
+ * Builds without an entry below (C16A, F10, ...): unsupported, reported as day. */
+static volatile unsigned long g_dn_prop = 0;   /* 0 unknown, 1 unsupported, else property */
+static void daynight_car_resolve() {
+    if (g_dn_prop) return;
+    /* Per build: vehicle proxy getter, property offset, property vptr (vtable + 8), found
+     * statically by tools/daynight_addr.py (getter by code match, vptr from the dynamic
+     * symbol, offset from the CPxyVehicle ctor call to the property ctor that loads the
+     * CDayNight_ChangeOver vtable through the GOT). Plain U suffix on purpose: these are
+     * per-build values, tools/hmi_profile.py must not try to translate them. */
+    static const struct { const IbaXlat* xlat; unsigned long getter, off, vptr; } kDn[] = {
+        {0,         0x08cc72e8U, 0x320cU, 0x09225728U},   /* 9283417A E9x */
+        {kXlatE60,  0x08cc643cU, 0x320cU, 0x092245bcU},   /* B1107-501-1121A E60 LCI */
+        {kXlatF30,  0x08cc76f0U, 0x320cU, 0x09225f04U},   /* B1107-501-1123S F30 Rev 76617 */
+    };
+    const IbaProfile* pr = iba_profile_select();
+    int k = -1;
+    for (unsigned i = 0; pr && i < sizeof kDn / sizeof kDn[0]; ++i) if (pr->xlat == kDn[i].xlat) { k = (int)i; break; }
+    if (k < 0) { g_dn_prop = 1; alog("daynight car: HmiMain build not supported"); return; }
+    typedef void* (*GetVehicle)(int);
+    char* veh = (char*)((GetVehicle)kDn[k].getter)(0);
+    if (!veh) { alog("daynight car: no vehicle proxy"); return; }   /* retry later */
+    unsigned long prop = (unsigned long)veh + kDn[k].off;
+    if (*(unsigned long*)prop != kDn[k].vptr) { g_dn_prop = 1; alog_val("daynight car: vptr mismatch", (int)*(unsigned long*)prop); return; }
+    g_dn_prop = prop; alog("daynight car: proxy OK");
+}
+static int daynight_car_supported() { return g_dn_prop != 1; }
+/* 1 night, 0 day, -1 not known (not valid yet / unsupported). */
+static int daynight_car_read() {
+    static int last_raw = -100;
+    unsigned long prop = g_dn_prop;
+    if (prop <= 1) return -1;
+    if (!*(volatile int*)(prop + 0x64)) return -1;
+    int raw = *(volatile int*)(prop + 0x7c);
+    if (raw != last_raw) { last_raw = raw; alog_val("daynight car raw", raw); }
+    if (raw == 2) return 1;
+    if (raw == 1) return 0;
+    return -1;                          /* 0 no change / 3 invalid: keep the last state */
+}
+static int g_dn_sent = -1;              /* last state given to libcicaa */
+/* Poll thread, once per second while a session runs (and on a button press). Sent every
+ * time (libcicaa drops repeats), so a new session gets the state once its sensor channel
+ * is up. */
+static void daynight_tick() {
+    int m = daynight_mode(), v;
+    if (m == DN_AA || !g_aa_input) return;
+    if (m == DN_CAR) { v = daynight_car_read(); if (v < 0) v = g_dn_sent < 0 ? 0 : g_dn_sent; }
+    else v = m == DN_NIGHT;
+    if (v != g_dn_sent) alog_val("daynight -> AA night", v);
+    g_dn_sent = v;
+    g_aa_input(CICAA_IN_NIGHT, v, 0);
+}
+static void daynight_line(bmw::PluginApp* app) {
+    static const char* const kName[4] = {"AA automatic", "Always day", "Always night", "Car automatic"};
+    int m = daynight_mode();
+    if (m == DN_CAR) daynight_car_resolve();
+    char b[96]; unsigned n = put_str(b, 0, tr("Day/Night: "));
+    n = put_str(b, n, tr(kName[m]));
+    if (m == DN_CAR && !daynight_car_supported()) n = put_str(b, n, " (n/a)");
+    b[n] = 0;
+    ui(app, MODEL_DAYNIGHT, b);
 }
 static void geom_load(short* g) {
     static const short def[MODE_COUNT][8] = {AAP_GEOM_NORMAL, AAP_GEOM_CENTRED, AAP_GEOM_LEFT, AAP_GEOM_RIGHT, AAP_GEOM_STRETCHED, AAP_GEOM_FULL};
@@ -1182,6 +1271,7 @@ static void* aa_poll_thread(void*) {
     while (app) {
         sleep(1);
         status_show(app, snap(g_aa_status(), st, sizeof st));
+        daynight_tick();
         int proj = g_aa_proj ? g_aa_proj() : 1;
         int want = g_live_user && proj;
         if (want && !live_req && live_video_ready()) {
@@ -1204,7 +1294,7 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
     bmw::PluginApp* app = static_cast<bmw::PluginApp*>(obj);
     g_user_off = 0;
     language_activate(app);
-    status_line(app);
+    status_line(app); daynight_line(app);
     location_activate(app);
     keys_install();
     if (g_aa_polling) {             /* AA running in background -> bring it back */
@@ -1264,7 +1354,7 @@ static void language_activate(bmw::PluginApp* app);
 static bool onPageFocus(void* obj, const KeyMap&) {
     bmw::PluginApp* app = static_cast<bmw::PluginApp*>(obj);
     language_activate(app);
-    status_line(app);
+    status_line(app); daynight_line(app);
     return false;
 }
 /* Disconnect: ask libcicaa to end the AA session properly (ByeByeRequest). The phone
@@ -1296,6 +1386,20 @@ static bool onAuto(void* obj, const bmw::Parcel&) {
     if (file_exists(AAP_AUTO_ON)) unlink(AAP_AUTO_ON);
     else { int f = open(AAP_AUTO_ON, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (f >= 0) close(f); g_user_off = 0; }
     status_line(static_cast<bmw::PluginApp*>(obj));
+    return true;
+}
+/* Day/Night: AA automatic -> Always day -> Always night -> Car automatic -> ...
+ * NIGHT_DATA is only announced at service discovery, so leaving or entering "AA automatic"
+ * ends a running session (like Switch Audio); between the other three the new state is
+ * sent right away. */
+static bool onDayNight(void* obj, const bmw::Parcel& p) {
+    bmw::PluginApp* app = static_cast<bmw::PluginApp*>(obj);
+    int old = daynight_mode(), m = (old + 1) % 4;
+    daynight_write(m);
+    daynight_line(app);
+    alog_val("daynight mode", m);
+    if ((old == DN_AA) != (m == DN_AA)) return onDisconnect(obj, p);
+    if (g_aa_busy && g_aa_busy()) daynight_tick();
     return true;
 }
 static bool onLogs(void* obj, const bmw::Parcel&) {
@@ -1554,6 +1658,7 @@ extern "C" void* aap_create(bmw::IDispatcher& dispatcher, const char* name,
     add(app, ACTION_AUDIO, &onSwitchAudio);
     add(app, ACTION_LOGS, &onLogs);
     add(app, ACTION_AUTO, &onAuto);
+    add(app, ACTION_DAYNIGHT, &onDayNight);
     KeyHandler keys = {app, &onKeys}, focus = {app, &onFocus}, page = {app, &onPageFocus};
     app->addHandlerWithMap(AA_KEYS, keys);
     app->addHandlerWithMap(AA_SCREEN, 1, focus);

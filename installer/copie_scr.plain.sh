@@ -33,7 +33,7 @@ exec >> "$LOG" 2>&1
 flush() { /bin/sync 2>/dev/null; sync 2>/dev/null; }
 prog() { echo "$*" > /tmp/aap_progress; }
 # Any exit with an error code shows it on screen (the splash then quits by itself).
-trap 'RC=$?; if [ "$RC" != 0 ]; then prog "ERR ERROR $RC - SEE AAINSTALL.TXT"; sleep 3; fi; cp /tmp/aap_splash.log "$USB/AASPLASH.TXT" 2>/dev/null; flush' EXIT
+trap 'RC=$?; if [ "$RC" != 0 ]; then prog "ERR ERROR $RC - SEE AAINSTALL.TXT"; sleep 3; fi; flush' EXIT
 date 2>/dev/null
 prog "2 STARTING"
 if [ -f "$PAY/aapsplash" ]; then
@@ -109,10 +109,24 @@ done
 prog "45 PATCHING DSP"
 # DSP image: always rebuilt from the car's own copy, installed only if different
 # Unknown image: copy the car's DSP image to the stick (AADUMP/) so support can be added.
-dump() {   # dump SRC NAME: copy to the stick once, keep an existing copy
+dump() {   # dump SRC NAME PCT LABEL: copy to the stick once, keep an existing copy
  mkdir -p "$USB/AADUMP"
  if [ -f "$USB/AADUMP/$2" ]; then echo "DUMP_EXISTS AADUMP/$2"; return 0; fi
- if cp "$1" "$USB/AADUMP/$2.part" && mv -f "$USB/AADUMP/$2.part" "$USB/AADUMP/$2"; then
+ # copy in the background and show the MB written so far on the splash
+ cp "$1" "$USB/AADUMP/$2.part" & CP=$!
+ DP="$3"; DL="$4"; DF="$USB/AADUMP/$2.part"
+ TOT=$(set -- $(ls -l "$1" 2>/dev/null); echo "$5"); echo "DUMP_SIZE $1 ${TOT:-?}"
+ while kill -0 $CP 2>/dev/null; do
+  SZ=$(set -- $(ls -l "$DF" 2>/dev/null); echo "$5")
+  if [ -n "$SZ" ] && [ -n "$DL" ]; then
+   if [ "${TOT:-0}" -gt 0 ]; then   # bar from DP to DP+19 % while copying
+    prog "$(( DP + SZ * 19 / TOT )) $DL $(( SZ / 1048576 ))/$(( TOT / 1048576 )) MB"
+   else prog "$DP $DL $(( SZ / 1048576 )) MB"; fi
+  fi
+  sleep 2
+ done
+ wait $CP && CPRC=0 || CPRC=1
+ if [ "$CPRC" = 0 ] && mv -f "$USB/AADUMP/$2.part" "$USB/AADUMP/$2"; then
   echo "DUMP_COPIED $1 -> AADUMP/$2"; ls -l "$USB/AADUMP/$2"
  else rm -f "$USB/AADUMP/$2.part"; echo "DUMP_FAILED $1 (stick full?)"; fi
  flush
@@ -120,7 +134,7 @@ dump() {   # dump SRC NAME: copy to the stick once, keep an existing copy
 if ! "$V" patch /tmp/aap_dsp.bin; then
  echo DSP_PATCH_FAILED_UNKNOWN_DSP_IMAGE
  prog "46 COPYING DSP IMAGE TO USB"
- dump /mnt/EFS_RO/DSP/DM642/dvd_dm642.bin dvd_dm642.bin
+ dump /mnt/EFS_RO/DSP/DM642/dvd_dm642.bin dvd_dm642.bin 46 "COPYING DSP IMAGE"
  flush; exit 83
 fi
 inst /tmp/aap_dsp.bin "$DIR/dvd_dm642_aa.bin" 644 || { flush; exit 83; }
@@ -131,8 +145,11 @@ rm -f /tmp/aap_dsp.bin
 # is copied (read only): tools/hmi_profile.py --extract fs0.img HmiMain
 # hmi_profile.txt (written by the plugin) says which profile matched at its last run.
 [ -f "$DIR/hmi_profile.txt" ] && { read HP < "$DIR/hmi_profile.txt"; echo "HMI_PROFILE $HP"; }
-prog "50 COPYING FLASH TO USB"
-dump /dev/fs0 fs0.img
+# Slow (minutes): only when the stick asks for it with an AAP/dumpflash file.
+if [ -f "$PAY/dumpflash" ]; then
+ prog "50 COPYING FLASH TO USB"
+ dump /dev/fs0 fs0.img 50 "COPYING FLASH"
+fi
 
 # ---- 2b. plugin on flash ----
 prog "70 INSTALLING PLUGIN"
@@ -188,7 +205,7 @@ if [ "$CHANGED" = 1 ]; then
  echo "INSTALLED_REBOOTING"
  prog "100 DONE - RESTARTING CIC"
  sleep 4
- cp /tmp/aap_splash.log "$USB/AASPLASH.TXT" 2>/dev/null; flush
+ flush
  "$DIR/dspload" sysreboot
 else
  echo "UP_TO_DATE_NO_REBOOT"

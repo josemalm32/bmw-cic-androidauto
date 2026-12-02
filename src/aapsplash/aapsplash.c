@@ -67,7 +67,8 @@ extern int lmgrUpdateVfb(int cid);
 extern int lmgrShowDisplayables(int *cids, int n, int display);
 
 #define PROGRESS "/tmp/aap_progress"
-#define LOGF "/tmp/aap_splash.log"
+#define LOGF "/fs/usb0/AASPLASH.TXT"
+#define PAYDIR "/fs/usb0/AAP"
 #define HOLD_S 8
 #define MAX_S 240
 #define PERIOD_US 200000
@@ -97,6 +98,34 @@ static const unsigned char kGlyph[][7] = {
     {0,0,0,0,0,0,31},{8,4,2,1,2,4,8},{4,4,4,4,4,0,4}};
 
 static gf_context_t g_ctx;
+
+/* All buffers of our displayable (double/triple buffered by the layer manager). */
+#define MAXB 4
+static gf_surface_t g_sf[MAXB];
+static gf_context_t g_cx[MAXB];
+static int g_sid[MAXB], g_w[MAXB], g_h[MAXB], g_n;
+
+static void collect(gf_dev_t dev, const int vfb[3], int w, int h, FILE *log) {
+    for (int k = 0; k < 3 && g_n < MAXB; k++) {
+        int sid = vfb[k], dup = 0;
+        if (sid < 0) continue;
+        for (int i = 0; i < g_n; i++) if (g_sid[i] == sid) dup = 1;
+        if (dup) continue;
+        gf_surface_t sf = 0;
+        int rc = gf_surface_attach_by_sid(&sf, dev, (gf_sid_t)sid);
+        if (rc != GF_ERR_OK) { if (log) fprintf(log, "attach sid %d (word %d) -> %d\n", sid, k, rc); continue; }
+        gf_surface_info_t si; memset(&si, 0, sizeof si);
+        gf_surface_get_info(sf, &si);
+        if (log) fprintf(log, "attach sid %d (word %d): %dx%d fmt=%x stride=%u\n", sid, k, si.w, si.h, si.format, si.stride);
+        /* skip something that is clearly not a full-screen buffer */
+        if (si.w < w / 2 || si.h < h / 2) { gf_surface_free(sf); continue; }
+        gf_context_t cx;
+        if (gf_context_create(&cx) != GF_ERR_OK) { gf_surface_free(sf); continue; }
+        if (gf_context_set_surface(cx, sf) != GF_ERR_OK) { gf_surface_free(sf); continue; }
+        g_sf[g_n] = sf; g_cx[g_n] = cx; g_sid[g_n] = sid; g_w[g_n] = si.w; g_h[g_n] = si.h; g_n++;
+        if (log) { fprintf(log, "  buffer %d = sid %d\n", g_n - 1, sid); fflush(log); }
+    }
+}
 
 static void rect(int x, int y, int w, int h, gf_color_t c) {
     if (w <= 0 || h <= 0) return;
@@ -135,6 +164,16 @@ static void paint(int w, int h, int pct, int err, const char *msg) {
     text((w - text_w(m, 3)) / 2, by + bh + 24, m, 3, C_FG);
 }
 
+static void paint_all(int w, int h, int pct, int err, const char *msg) {
+    for (int i = 0; i < g_n; i++) {
+        g_ctx = g_cx[i];
+        if (gf_draw_begin(g_ctx) != GF_ERR_OK) continue;
+        paint(w, h, pct, err, msg);
+        gf_draw_flush(g_ctx);
+        gf_draw_end(g_ctx);
+    }
+}
+
 /* "<pct> <text>" | "ERR <text>" | "EXIT". Returns -1 to exit. */
 static int read_progress(int *pct, int *err, char *msg, int n) {
     FILE *f = fopen(PROGRESS, "r");
@@ -158,9 +197,8 @@ int main(int argc, char **argv) {
     int cid = argc >= 2 ? atoi(argv[1]) : 300;
     FILE *log = fopen(LOGF, "w");
 #define L(...) do { if (log) { fprintf(log, __VA_ARGS__); fflush(log); } } while (0)
-    gf_dev_t dev; gf_display_t disp; gf_surface_t surf = 0;
-    gf_dev_info_t di; gf_display_info_t dpi; gf_surface_info_t si;
-    memset(&di, 0, sizeof di); memset(&dpi, 0, sizeof dpi); memset(&si, 0, sizeof si);
+    gf_dev_t dev; gf_display_t disp;
+    gf_dev_info_t di; gf_display_info_t dpi;     memset(&di, 0, sizeof di); memset(&dpi, 0, sizeof dpi);
     int rc, vfb[3] = {-1, -1, -1};
     if ((rc = gf_dev_attach(&dev, GF_DEVICE_INDEX(0), &di)) != GF_ERR_OK) { L("dev_attach %d\n", rc); return 1; }
     if ((rc = gf_display_attach(&disp, dev, 0, &dpi)) != GF_ERR_OK) { L("display_attach %d\n", rc); return 1; }
@@ -170,26 +208,14 @@ int main(int argc, char **argv) {
     if ((rc = lmgrRegisterDisplayable(cid, w, h, 0)) != 0) { L("lmgrRegisterDisplayable(%d) %d\n", cid, rc); lmgrComponentDisconnect(); return 1; }
     rc = lmgrGetVfb(cid, vfb);
     L("cid %d registered, GetVfb %d uid=%d sid=%d alpha=%d\n", cid, rc, vfb[0], vfb[1], vfb[2]);
-    /* Car log: GetVfb -> {311, -1, 10}; which word is the surface sid is not known, so try
-       every non-negative one (first word first) and log each attempt. */
-    int ok = 0;
-    if (rc == 0) {
-        static const int order[3] = {0, 2, 1};
-        for (int k = 0; k < 3 && !ok; k++) {
-            int cand = vfb[order[k]];
-            if (cand < 0) continue;
-            rc = gf_surface_attach_by_sid(&surf, dev, (gf_sid_t)cand);
-            L("attach sid %d (word %d) -> %d\n", cand, order[k], rc);
-            ok = rc == GF_ERR_OK;
-        }
-    }
-    if (ok) {
-        gf_surface_get_info(surf, &si);
-        L("surface sid=%u %dx%d fmt=%x stride=%u\n", si.sid, si.w, si.h, si.format, si.stride);
-        if (si.w > 0 && si.h > 0) { w = si.w; h = si.h; }
-        ok = (rc = gf_context_create(&g_ctx)) == GF_ERR_OK && (rc = gf_context_set_surface(g_ctx, surf)) == GF_ERR_OK;
-    }
-    if (!ok) { L("surface/context %d\n", rc); lmgrUnregisterDisplayable(cid); lmgrComponentDisconnect(); return 1; }
+    /* Car v4: the first frame draws fine, every update shows striped garbage: the
+       displayable is double buffered and UpdateVfb flips to a buffer we never painted.
+       So keep every surface GetVfb names (asked again after each update), and paint
+       all of them before each UpdateVfb. */
+    if (rc != 0) { L("GetVfb failed\n"); lmgrUnregisterDisplayable(cid); lmgrComponentDisconnect(); return 1; }
+    collect(dev, vfb, w, h, log);
+    if (!g_n) { L("no usable surface\n"); lmgrUnregisterDisplayable(cid); lmgrComponentDisconnect(); return 1; }
+    w = g_w[0]; h = g_h[0];
 
     int pct = -1, err = 0, shown = 0; char msg[64] = "PLEASE WAIT", last_msg[64] = "";
     int last_pct = -2, last_err = -1;
@@ -197,18 +223,19 @@ int main(int argc, char **argv) {
     for (;;) {
         int p = pct < 0 ? 0 : pct;
         if (read_progress(&p, &err, msg, sizeof msg) < 0) break;
+        if (access(PAYDIR, F_OK) != 0) { L("stick removed\n"); break; }   /* never leave the screen covered */
         pct = p;
         time_t now = time(0);
         if ((err || pct >= 100) && !done) done = now;
         if (!(err || pct >= 100)) done = 0;
         if ((done && now - done >= HOLD_S) || now - start >= MAX_S) break;
         if (pct != last_pct || err != last_err || strcmp(msg, last_msg)) {   /* draw only on change */
-            if (gf_draw_begin(g_ctx) == GF_ERR_OK) {
-                paint(w, h, pct, err, msg);
-                gf_draw_flush(g_ctx);
-                gf_draw_end(g_ctx);
-            }
+            paint_all(w, h, pct, err, msg);
             rc = lmgrUpdateVfb(cid);
+            /* the flip may hand out a buffer not seen yet: attach and paint it too */
+            int nb = g_n;
+            if (lmgrGetVfb(cid, vfb) == 0) collect(dev, vfb, w, h, log);
+            if (g_n != nb) { paint_all(w, h, pct, err, msg); rc = lmgrUpdateVfb(cid); }
             if (!shown) {
                 int cids[1] = {cid};
                 int rs = lmgrShowDisplayables(cids, 1, 0);
@@ -220,7 +247,7 @@ int main(int argc, char **argv) {
         usleep(PERIOD_US);
     }
     if (shown) { int hmi[1] = {HMI_CID}; rc = lmgrShowDisplayables(hmi, 1, 0); L("ShowDisplayables(%d) %d\n", HMI_CID, rc); }
-    gf_surface_free(surf);
+    for (int i = 0; i < g_n; i++) gf_surface_free(g_sf[i]);   /* contexts go with the process */
     rc = lmgrUnregisterDisplayable(cid);
     L("Unregister %d\n", rc);
     lmgrComponentDisconnect();

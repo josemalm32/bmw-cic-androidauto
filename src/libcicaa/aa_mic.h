@@ -39,8 +39,7 @@ static unsigned long long mono_us(void);
 
 #define MIC_CHUNK   1024u          /* bytes per AA packet: 512 samples = 32 ms at 16 kHz */
 #define MIC_RING    (64u * 1024u)  /* 2 s of 16 kHz mono */
-#define MIC_STALE   (16u * 1024u)  /* backlog > 0.5 s: the phone stopped acking, audio is stale */
-#define MIC_KEEP    (8u * MIC_CHUNK) /* then keep only the newest 256 ms (whole chunks) */
+#define MIC_KEEP    4800u          /* after an ack stall keep the newest 150 ms (16 kHz mono) */
 #define MIC_VOICES  4
 #define MIC_VOICE   1              /* FACBMIC voice that carries the microphone: 0-based 1 = the
                                       "2" of BMW's Inp_1 = PAL,FACBMIC,2 (1-based). Car log E9x C1A:
@@ -353,21 +352,19 @@ static void mic_poll(aa_t *a)
 {
     int k;
     speech_tick();
-    if (g_mic_on) {
-        /* The capture thread never waits for the sender. If the phone stops acking for a
-           while, the backlog grows (and past MIC_RING the writer overwrites unsent data):
-           skip to the newest MIC_KEEP bytes so the Assistant hears current speech, not
-           seconds-old or wrapped audio. */
-        unsigned w = g_mic_w, back = w - g_mic_r;
-        if (back > MIC_STALE) {
-            g_mic_r = w - MIC_KEEP;
-            if (g_mic_lg) g_mic_lg("MIC backlog %u bytes (%u ms), skipped to newest %u ms (unacked=%d)",
-                                   back, back / 32u, MIC_KEEP / 32u, g_mic_unacked);
-        }
-    }
-    for (k = 0; k < 8 && g_mic_on && g_mic_unacked < g_mic_maxun && g_mic_w - g_mic_r >= MIC_CHUNK; k++) {
+    for (k = 0; k < 8 && g_mic_on && g_mic_unacked < g_mic_maxun; k++) {
         static unsigned char p[8 + MIC_CHUNK];
-        unsigned long long ts = mono_us(); unsigned i, r = g_mic_r;
+        unsigned long long ts; unsigned i, w = g_mic_w, r = g_mic_r;
+        /* The capture thread never waits for the sender: if the phone stopped acking for a
+           while the oldest data is stale (and past MIC_RING already overwritten). Keep only
+           the newest MIC_KEEP bytes instead of sending seconds of old or wrapped audio. */
+        if (w - r > MIC_RING / 2) {
+            if (g_mic_lg) g_mic_lg("MIC backlog %u bytes (%u ms) dropped, kept newest %u ms (unacked=%d)",
+                                   w - r - MIC_KEEP, (w - r - MIC_KEEP) / 32u, MIC_KEEP / 32u, g_mic_unacked);
+            r = w - MIC_KEEP;
+        }
+        if (w - r < MIC_CHUNK) break;
+        ts = mono_us();
         for (i = 0; i < 8; i++) p[i] = (unsigned char)(ts >> (56 - 8 * i));
         for (i = 0; i < MIC_CHUNK; i++) p[8 + i] = g_mic_ring[(r + i) % MIC_RING];
         g_mic_r = r + MIC_CHUNK;

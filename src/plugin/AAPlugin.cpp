@@ -59,6 +59,7 @@ public:
     void addHandlerWithMap(unsigned, const Delegate<bool, const Map<unsigned, Variant>&, void, void, void>&);
     void addHandlerWithMap(unsigned, unsigned, const Delegate<bool, const Map<unsigned, Variant>&, void, void, void>&);
     void updateModel(unsigned, const char*);
+    void updateModel(unsigned, const BasicString<unsigned short>&);
     void triggerEvent(unsigned);
 private:
     unsigned int reserved[128];   /* deliberately oversized (native layout >= 268 B) */
@@ -116,7 +117,8 @@ enum {
     ACTION_CONNECT = 181, ACTION_ZOOM = 185, ACTION_LOGS = 204, ACTION_DISCONNECT = 187,
     ACTION_AUDIO = 189, ACTION_AUTO = 191,
     MODEL_STATUS = 182,            /* connection status text (kept, no label on the page) */
-    MODEL_SCREEN = 186,            /* "Screen: <mode>[ | Logs ON]" line */
+    MODEL_SCREEN = 186,
+    MODEL_BTN_FIRST = 240,         /* 240..245: button labels, same order as kBtnText */            /* "Screen: <mode>[ | Logs ON]" line */
     PAGE_MAIN = 10, PAGE_MAIN_FIRST = 11,
     AA_SCREEN = 210, AA_KEYS = 211,
     EVENT_OPEN_AA = 202, EVENT_MAIN = 206
@@ -173,7 +175,49 @@ struct UiGuard {
     UiGuard() : locked(0) { if (g_ui_ready && pthread_self() != g_hmi_tid) { pthread_mutex_lock(g_ui_mtx); locked = 1; } }
     ~UiGuard() { if (locked) pthread_mutex_unlock(g_ui_mtx); }
 };
-static inline void ui(bmw::PluginApp* a, unsigned m, const char* v) { UiGuard g; a->updateModel(m, v ? v : ""); }
+#include "aap_i18n.h"
+/* Every model text goes out translated (English texts are the keys, see aap_i18n.h).
+ * Texts are UTF-8. updateModel(unsigned, const char*) widens each byte as Latin-1, so
+ * they are sent as UTF-16 through updateModel(unsigned, const BasicString<ushort>&)
+ * (approach from PR #38 by 0lfu). The BasicString<ushort> constructor/destructor come
+ * from dlsym; without them the char* call gets Latin-1 bytes (the accents of
+ * es/de/fr/it/nl/pt still show) and '?' for anything else. */
+typedef void (*U16Ctor)(void*, const unsigned short*);
+typedef void (*U16Dtor)(void*);
+static struct { U16Ctor ctor; U16Dtor dtor; } g_u16;   /* .bss: 0 until u16_init() */
+static unsigned utf8_next(const unsigned char** pp) {
+    const unsigned char* p = *pp; unsigned c = *p++;
+    if (c >= 0xc0u && c < 0xe0u && (p[0] & 0xc0u) == 0x80u) { c = ((c & 0x1fu) << 6) | (p[0] & 0x3fu); p += 1; }
+    else if (c >= 0xe0u && c < 0xf0u && (p[0] & 0xc0u) == 0x80u && (p[1] & 0xc0u) == 0x80u) {
+        c = ((c & 0x0fu) << 12) | ((p[0] & 0x3fu) << 6) | (p[1] & 0x3fu); p += 2;
+    } else if (c >= 0x80u) c = '?';
+    *pp = p; return c;
+}
+static void u16_init() {
+    void* self = dlopen(0, 2);
+    if (self) {
+        g_u16.ctor = (U16Ctor)dlsym(self, "_ZN3bmw11BasicStringItEC1EPKt");
+        g_u16.dtor = (U16Dtor)dlsym(self, "_ZN3bmw11BasicStringItED1Ev");
+    }
+}
+static void ui(bmw::PluginApp* a, unsigned m, const char* v) {
+    v = tr(v);
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(v ? v : "");
+    if (g_u16.ctor && g_u16.dtor) {
+        unsigned short w[200]; unsigned n = 0;
+        while (*p && n + 1 < sizeof w / sizeof w[0]) w[n++] = (unsigned short)utf8_next(&p);
+        w[n] = 0;
+        unsigned ws[4] = {0, 0, 0, 0};          /* bmw::BasicString<unsigned short> (one pointer) */
+        g_u16.ctor(ws, w);
+        { UiGuard g; a->updateModel(m, *reinterpret_cast<const bmw::BasicString<unsigned short>*>(ws)); }
+        g_u16.dtor(ws);
+        return;
+    }
+    char b[200]; unsigned n = 0;
+    while (*p && n + 1 < sizeof b) { unsigned c = utf8_next(&p); b[n++] = (char)(c <= 0xffu ? c : '?'); }
+    b[n] = 0;
+    UiGuard g; a->updateModel(m, b);
+}
 static int spawn(void* (*fn)(void*)) {
     int tid = 0; int rc = pthread_create(&tid, 0, fn, 0);
     if (rc == 0) pthread_detach(tid);
@@ -185,6 +229,7 @@ static const char* snap(const char* src, char* buf, unsigned int cap) {
     buf[i] = 0; return buf;
 }
 static void status_line(bmw::PluginApp* app);
+static void language_activate(bmw::PluginApp* app);
 static void add(bmw::PluginApp* app, unsigned id, bool (*stub)(void*, const bmw::Parcel&)) {
     Handler h; h.object = app; h.stub = stub; app->addHandler(id, h);
 }
@@ -304,6 +349,7 @@ static int iba_sig_ok(const IbaProfile* p, unsigned long a, const unsigned char*
     return 1;
 }
 /* First profile whose anchors and marshal fingerprints all match the running HmiMain. */
+static void put_file(const char* path, const char* text);
 static const IbaProfile* iba_profile_select() {
     if (g_iba_profile_done) return g_iba_profile;
     g_iba_profile_done = 1;
@@ -312,8 +358,9 @@ static const IbaProfile* iba_profile_select() {
         int bad = 0;
         for (unsigned i = 0; !bad && i < IBA_N(kIbaAnchors); ++i) bad = !iba_sig_ok(pr, kIbaAnchors[i].address, kIbaAnchors[i].bytes);
         for (unsigned i = 0; !bad && i < IBA_N(kIbaMarshalSigs); ++i) bad = !iba_sig_ok(pr, kIbaMarshalSigs[i].address, kIbaMarshalSigs[i].bytes);
-        if (!bad) { g_iba_profile = pr; return pr; }
+        if (!bad) { g_iba_profile = pr; put_file(AAP_HMI_PROFILE, pr->name); return pr; }
     }
+    put_file(AAP_HMI_PROFILE, "UNKNOWN");   /* installer then copies the flash to the stick */
     return 0;
 }
 static int auto_busy_control();
@@ -868,12 +915,17 @@ static volatile int g_aux_job_connect = 0;
 static unsigned short g_speech_h = 0;
 static void speech_apply() {
     int want = g_live_disp && g_aa_speech_want && g_aa_speech_want();
-    if (want == g_speech_have || !g_iba_cm) return;
+    if (want == g_speech_have) return;
+    if (!g_iba_cm) {                                   /* MICDBG: route can never come up */
+        static int warned = 0;
+        if (!warned) { warned = 1; alog_val("speech: 0x31 wanted but no IBA connection manager", want); }
+        return;
+    }
     typedef int (*Connection)(void*, unsigned short, unsigned short);
     if (want) {
         g_speech_h = (unsigned short)iba_handle();
         int rc = ((Connection)iba_a(0x08b9d308UL))(iba_off(g_iba_cm, 0x6c8), g_speech_h, 0x31);
-        g_speech_have = 1; alog_val("speech: request 0x31", rc);
+        g_speech_have = 1; alog_val("speech: request 0x31", rc); alog_val("speech: handle", g_speech_h);
     } else {
         int rc = ((Connection)iba_a(0x08b9d460UL))(iba_off(g_iba_cm, 0x760), g_speech_h, 0x31);
         g_speech_have = 0; alog_val("speech: release 0x31", rc);
@@ -1112,10 +1164,11 @@ static int live_video_ready() {
     return g_ring[7] > 0;
 }
 static void status_show(bmw::PluginApp* app, const char* aa) {
-    char line[200], v[160];
+    char line[400], v[160];
     pthread_mutex_lock(g_auto_mtx); copy_str(v, g_auto_text, sizeof v); pthread_mutex_unlock(g_auto_mtx);
-    unsigned n = put_str(line, 0, aa ? aa : "");
-    if (v[0] && !str_eq(v, "Player started.")) { n = put_str(line, n, " | "); n = put_str(line, n, v); }
+    char stage[160];
+    unsigned n = put_str(line, 0, aa ? tr_stage(aa, stage, sizeof stage) : "");
+    if (v[0] && !str_eq(v, "Player started.")) { n = put_str(line, n, " | "); n = put_str(line, n, tr(v)); }
     line[n] = 0;
     ui(app, MODEL_STATUS, line);
 }
@@ -1150,6 +1203,7 @@ static void keys_install();
 static bool onConnect(void* obj, const bmw::Parcel&) {
     bmw::PluginApp* app = static_cast<bmw::PluginApp*>(obj);
     g_user_off = 0;
+    language_activate(app);
     status_line(app);
     location_activate(app);
     keys_install();
@@ -1196,15 +1250,23 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
 static void status_line(bmw::PluginApp* app) {
     static const char* const kMode[MODE_COUNT] = {"Normal", "Centred", "Left", "Right", "Stretched", "Full screen"};
     g_iba_keep_audio = file_exists(AAP_AAUDIO_ON);
-    char b[96]; unsigned n = put_str(b, 0, "Screen: ");
-    n = put_str(b, n, kMode[screen_mode()]);
-    n = put_str(b, n, g_iba_keep_audio ? " | AA Audio" : " | BT Audio");
-    if (file_exists(AAP_AUTO_ON)) n = put_str(b, n, " | Auto");
-    if (g_logs) n = put_str(b, n, " | Logs ON");
+    static const char* const kBtnText[] = {"Connect", "Disconnect", "Zoom Mode", "Switch Audio", "Logging", "Autoconnect"};
+    for (unsigned i = 0; i < sizeof kBtnText / sizeof kBtnText[0]; ++i) ui(app, MODEL_BTN_FIRST + i, kBtnText[i]);
+    char b[128]; unsigned n = put_str(b, 0, tr("Screen: "));
+    n = put_str(b, n, tr(kMode[screen_mode()]));
+    n = put_str(b, n, tr(g_iba_keep_audio ? " | AA Audio" : " | BT Audio"));
+    if (file_exists(AAP_AUTO_ON)) n = put_str(b, n, tr(" | Auto"));
+    if (g_logs) n = put_str(b, n, tr(" | Logs ON"));
     b[n] = 0;
     ui(app, MODEL_SCREEN, b);
 }
-static bool onPageFocus(void* obj, const KeyMap&) { status_line(static_cast<bmw::PluginApp*>(obj)); return false; }
+static void language_activate(bmw::PluginApp* app);
+static bool onPageFocus(void* obj, const KeyMap&) {
+    bmw::PluginApp* app = static_cast<bmw::PluginApp*>(obj);
+    language_activate(app);
+    status_line(app);
+    return false;
+}
 /* Disconnect: ask libcicaa to end the AA session properly (ByeByeRequest). The phone
  * closes AA, the poll thread sees the session end and stops the display. A later
  * Connect works without re-plugging the cable (libcicaa V59/V60). */
@@ -1259,14 +1321,17 @@ static bool onLogs(void* obj, const bmw::Parcel&) {
  * The PluginApp/Parcel/BasicString<ushort> functions are looked up with dlsym, exactly
  * as in the build tested in the car: if a firmware lacks one of them the plugin still
  * loads and only the position forwarding is off. */
-enum { DATA_LOCATION = 230 };
+enum { DATA_LOCATION = 230, DATA_LANGUAGE = 231 };
 typedef void (*AddDataUpdateHandler)(bmw::PluginApp*, unsigned, const Handler&);
 typedef void (*ActivateDataUpdate)(bmw::PluginApp*, unsigned, bool);
 typedef bool (*ReadWString)(const bmw::Parcel*, void*);
+typedef bool (*ReadUInt32)(const bmw::Parcel*, unsigned*);
 typedef void (*WStringFn)(void*);
 typedef const unsigned short* (*WStringCStr)(const void*);
 static struct { ActivateDataUpdate activate; ReadWString read; WStringFn ctor, dtor; WStringCStr c_str; int ok; } g_vd;
 static unsigned g_gps_n = 0;
+static ReadUInt32 g_lang_u32;
+static int g_lang_ok, g_lang_act;
 static long g_gps_log_ms = 0;
 static int parse_int(const char** p, int* v) {
     const char* s = *p; int neg = 0, any = 0; unsigned u = 0;
@@ -1294,6 +1359,33 @@ static bool onLocation(void*, const bmw::Parcel& parcel) {
     if (g_aa_input && g_aa_busy && g_aa_busy()) g_aa_input(CICAA_IN_LOCATION, lat, lon);
     return true;
 }
+/* RHMI data model mmi.language (raDataRequestModel 231): the CIC system language, read
+ * without HmiMain addresses, so it works on every profile (approach from PR #38 by 0lfu).
+ * Sent as a UInt32 (a number as wide string is accepted too); see aap_lang_from_cic().
+ * Activated when the page opens and on Connect; a change relabels the page. */
+static bool onLanguage(void* obj, const bmw::Parcel& parcel) {
+    unsigned v = 0; int ok = 0;
+    if (g_lang_u32 && g_lang_u32(&parcel, &v)) ok = 1;
+    else if (g_vd.ok) {
+        unsigned ws[4] = {0, 0, 0, 0};
+        char text[16]; unsigned n = 0;
+        g_vd.ctor(ws);
+        const unsigned short* w = g_vd.read(&parcel, ws) ? g_vd.c_str(ws) : 0;
+        for (; w && w[n] && n + 1 < sizeof text; ++n) text[n] = (char)w[n];
+        text[n] = 0;
+        g_vd.dtor(ws);
+        const char* p = text; int iv = 0;
+        if (w && parse_int(&p, &iv) && iv > 0) { v = (unsigned)iv; ok = 1; }
+    }
+    if (!ok) { alog("CIC language: unreadable mmi.language update"); return true; }
+    if ((int)v != g_lang_raw) {
+        g_lang_raw = (int)v;
+        alog_val("CIC language (mmi.language)", (int)v);
+        int l = aap_lang_from_cic((int)v);
+        if (l != g_lang) { g_lang = l; if (obj) status_line(static_cast<bmw::PluginApp*>(obj)); }
+    }
+    return true;
+}
 static void location_init(bmw::PluginApp* app) {
     void* self = dlopen(0, 2);
     AddDataUpdateHandler add = 0;
@@ -1304,16 +1396,26 @@ static void location_init(bmw::PluginApp* app) {
         g_vd.ctor = (WStringFn)dlsym(self, "_ZN3bmw11BasicStringItEC1Ev");
         g_vd.dtor = (WStringFn)dlsym(self, "_ZN3bmw11BasicStringItED1Ev");
         g_vd.c_str = (WStringCStr)dlsym(self, "_ZNK3bmw11BasicStringItE5c_strEv");
+        g_lang_u32 = (ReadUInt32)dlsym(self, "_ZNK3bmw6Parcel10readUInt32ERj");
     }
     if (add && g_vd.activate && g_vd.read && g_vd.ctor && g_vd.dtor && g_vd.c_str) {
         Handler h; h.object = app; h.stub = &onLocation;
         add(app, DATA_LOCATION, h);
         g_vd.ok = 1;
     }
+    if (add && g_vd.activate && (g_lang_u32 || g_vd.ok)) {
+        Handler hl; hl.object = app; hl.stub = &onLanguage;
+        add(app, DATA_LANGUAGE, hl);
+        g_lang_ok = 1;
+    }
     alog_val("GPS data update", g_vd.ok);
+    alog_val("CIC language data update", g_lang_ok);
 }
 static void location_activate(bmw::PluginApp* app) {
     if (g_vd.ok) g_vd.activate(app, DATA_LOCATION, true);
+}
+static void language_activate(bmw::PluginApp* app) {
+    if (g_lang_ok && app && !g_lang_act) { g_lang_act = 1; g_vd.activate(app, DATA_LANGUAGE, true); }
 }
 
 /* ======================= steering-wheel / panel skip keys -> phone ======================= */
@@ -1458,6 +1560,7 @@ extern "C" void* aap_create(bmw::IDispatcher& dispatcher, const char* name,
     app->addHandlerWithMap(PAGE_MAIN, 1, page);         /* page opened -> fresh status line */
     app->addHandlerWithMap(PAGE_MAIN_FIRST, 1, page);
     location_init(app);
+    u16_init();
     g_hmi_tid = pthread_self();
     g_ui_ready = (pthread_mutex_init(g_ui_mtx, 0) == 0);
     g_app = app;

@@ -39,8 +39,12 @@ static unsigned long long mono_us(void);
 
 #define MIC_CHUNK   1024u          /* bytes per AA packet: 512 samples = 32 ms at 16 kHz */
 #define MIC_RING    (64u * 1024u)  /* 2 s of 16 kHz mono */
+#define MIC_KEEP    4800u          /* after an ack stall keep the newest 150 ms (16 kHz mono) */
 #define MIC_VOICES  4
-#define MIC_VOICE   2              /* FACBMIC voice that carries the microphone */
+#define MIC_VOICE   1              /* FACBMIC voice that carries the microphone: 0-based 1 = the
+                                      "2" of BMW's Inp_1 = PAL,FACBMIC,2 (1-based). Car log E9x C1A:
+                                      speech peaks 32499 on voice 1, voice 2 stays 0/1. */
+static int g_mic_voice = MIC_VOICE; /* mic_voice.txt "0".."3" overrides it */
 #define VOICE_DEV   1              /* io-audio playback device FABSDS */
 #define VOICE_PREFILL 11200u       /* 0.35 s of 16 kHz mono */
 
@@ -146,10 +150,82 @@ static void speech_tick(void)
     if (want && !g_speech_want) {
         if (g_aring && (g_aring->wpos[1] - g_play_rpos > 64000u || (!g_aring->active[1] && now - g_last_voice_ms > 1500)))
             g_play_rpos = g_aring->wpos[1];                              /* only fresh, unplayed speech */
-        g_speech_want = 1; if (g_mic_lg) g_mic_lg("speech mode ON"); voice_start();
+        g_speech_want = 1; if (g_mic_lg) g_mic_lg("speech mode ON (mic_on=%d voice=%d hold=%d cap=%d)", g_mic_on, voice, hold, g_mic_cap_run); voice_start();
     } else if (!want && g_speech_want) {
-        g_speech_want = 0; if (g_mic_lg) g_mic_lg("speech mode OFF"); g_play_run = 0;
+        g_speech_want = 0; if (g_mic_lg) g_mic_lg("speech mode OFF (mic sent=%lu acks=%lu)", g_mic_sent, g_mic_acks); g_play_run = 0;
     }
+}
+
+/* Automatic voice detection: while the phone has the microphone open, track the peak of
+ * each FACBMIC voice; once one voice clearly carries speech (peak >= MIC_DET_MIN and
+ * MIC_DET_RATIO x every other voice) it becomes the microphone voice and is saved as
+ * "N auto" in mic_voice.txt. A hand-written mic_voice.txt (no "auto") disables detection.
+ * One voice only, never a mix: another voice may be the loudspeaker echo reference. */
+#define MIC_DET_MIN   500
+#define MIC_DET_RATIO 8
+static int g_mic_manual;                       /* mic_voice.txt written by hand */
+static volatile int g_det_reset;               /* set at MIC open: new detection window */
+static int g_det_done;
+static unsigned g_det_peak[MIC_VOICES];
+static void mic_detect(const short *in, int n)
+{
+    int i, v, best = 0, ok = 1;
+    if (g_mic_manual || !g_mic_on) return;
+    if (g_det_reset) { g_det_reset = 0; g_det_done = 0; memset(g_det_peak, 0, sizeof g_det_peak); }
+    if (g_det_done) return;
+    for (i = 0; i < n; i++)
+        for (v = 0; v < MIC_VOICES; v++) {
+            int x = in[i * MIC_VOICES + v]; unsigned ax = (unsigned)(x < 0 ? -x : x);
+            if (ax > g_det_peak[v]) g_det_peak[v] = ax;
+        }
+    for (v = 1; v < MIC_VOICES; v++) if (g_det_peak[v] > g_det_peak[best]) best = v;
+    if (g_det_peak[best] < MIC_DET_MIN) return;
+    for (v = 0; v < MIC_VOICES; v++)
+        if (v != best && g_det_peak[v] * MIC_DET_RATIO > g_det_peak[best]) ok = 0;
+    if (!ok) return;
+    g_det_done = 1;
+    if (g_mic_lg) g_mic_lg("mic: detected voice %d (peaks %u %u %u %u)%s", best,
+                           g_det_peak[0], g_det_peak[1], g_det_peak[2], g_det_peak[3],
+                           best == g_mic_voice ? "" : " -> switching");
+    if (best != g_mic_voice) {
+        FILE *f;
+        g_mic_voice = best;
+        f = fopen(AAP_MICVOICE_TXT, "w");
+        if (f) { fprintf(f, "%d auto\n", best); fclose(f); }
+    }
+}
+
+/* ---------- MICDBG: capture level statistics ----------
+ * One line per second while the phone has the microphone open, during speech mode and for
+ * 3 s after the capture starts; otherwise one line every 10 s. Peak and mean |x| for each of
+ * the 4 FACBMIC voices (the microphone should be voice 2), so the log shows whether real
+ * sound arrives, only zeros (no 0x31 route) or the voice sits on another slot. */
+static unsigned g_md_t0, g_md_last, g_md_err, g_md_reads, g_md_frames;
+static unsigned g_md_peak[MIC_VOICES];
+static unsigned long g_md_sum[MIC_VOICES];
+static void mic_stats(const short *in, int n, int bytes)
+{
+    int i, v; unsigned now = mic_ms(), per;
+    (void)bytes;
+    g_md_reads++; g_md_frames += (unsigned)n;
+    for (i = 0; i < n; i++)
+        for (v = 0; v < MIC_VOICES; v++) {
+            int x = in[i * MIC_VOICES + v]; unsigned ax = (unsigned)(x < 0 ? -x : x);
+            if (ax > g_md_peak[v]) g_md_peak[v] = ax;
+            g_md_sum[v] += ax;
+        }
+    per = (g_mic_on || g_speech_want || now - g_md_t0 < 3000 || now - g_mic_hold_until < 2000u) ? 1000 : 10000;
+    if (now - g_md_last < per) return;
+    if (g_mic_lg) {
+        unsigned f = g_md_frames ? g_md_frames : 1;
+        g_mic_lg("MICDBG cap %us reads=%u frames=%u peak v0=%u v1=%u v2=%u v3=%u mean v0=%lu v1=%lu v2=%lu v3=%lu mic_on=%d speech=%d sent=%lu acks=%lu unacked=%d backlog=%u",
+                 (now - g_md_t0) / 1000, g_md_reads, g_md_frames,
+                 g_md_peak[0], g_md_peak[1], g_md_peak[2], g_md_peak[3],
+                 g_md_sum[0] / f, g_md_sum[1] / f, g_md_sum[2] / f, g_md_sum[3] / f,
+                 g_mic_on, g_speech_want, g_mic_sent, g_mic_acks, g_mic_unacked, g_mic_w - g_mic_r);
+    }
+    g_md_last = now; g_md_reads = g_md_frames = 0;
+    for (v = 0; v < MIC_VOICES; v++) { g_md_peak[v] = 0; g_md_sum[v] = 0; }
 }
 
 /* ---------- capture: FACBMIC voice 2 -> mono ring ---------- */
@@ -178,14 +254,34 @@ static void *mic_thread(void *arg)
     frag = su.buf.block.frag_size;
     if (frag <= 0 || frag > (int)sizeof in) frag = 2040;
     frag -= frag % (MIC_VOICES * 2);
-    if (g_mic_lg) g_mic_lg("mic: capture started (frag %d)", frag);
+    {   FILE *f = fopen(AAP_MICVOICE_TXT, "r"); int v; char tag[8] = "";
+        g_mic_voice = MIC_VOICE; g_mic_manual = 0;
+        if (f) {
+            if (fscanf(f, "%d %7s", &v, tag) >= 1 && v >= 0 && v < MIC_VOICES) {
+                g_mic_voice = v; g_mic_manual = strcmp(tag, "auto") != 0;
+            }
+            fclose(f);
+        }
+        if (g_mic_lg) g_mic_lg("mic: using FACBMIC voice %d (%s)", g_mic_voice,
+                               !f ? "default, auto-detect" : g_mic_manual ? "mic_voice.txt, fixed" : "saved, auto-detect");
+    }
+    if (g_mic_lg) g_mic_lg("mic: capture started (frag %d, rate %d, voices %d, fmt %d)", frag, su.format.rate, su.format.voices, su.format.format);
+    g_md_t0 = mic_ms(); g_md_err = 0;
     while (g_mic_cap_run) {
         int i, n;
         r = snd_pcm_plugin_read(pcm, in, frag);
-        if (r <= 0) { snd_pcm_plugin_prepare(pcm, SND_PCM_CHANNEL_CAPTURE); usleep(20000); continue; }
+        if (r <= 0) {
+            snd_pcm_channel_status_t st; memset(&st, 0, sizeof st); st.channel = SND_PCM_CHANNEL_CAPTURE;
+            snd_pcm_plugin_status(pcm, &st);
+            if (++g_md_err <= 5 || g_md_err % 100 == 0)
+                if (g_mic_lg) g_mic_lg("MICDBG read r=%d status=%d overrun=%d (err #%u)", r, st.status, st.overrun, g_md_err);
+            snd_pcm_plugin_prepare(pcm, SND_PCM_CHANNEL_CAPTURE); usleep(20000); continue;
+        }
         n = r / (MIC_VOICES * 2);
+        mic_stats(in, n, r);
+        mic_detect(in, n);
         for (i = 0; i < n; i++) {                                        /* voice 2 -> ring */
-            short s = in[i * MIC_VOICES + MIC_VOICE];
+            short s = in[i * MIC_VOICES + g_mic_voice];
             unsigned w = g_mic_w;
             g_mic_ring[w % MIC_RING] = (unsigned char)s; g_mic_ring[(w + 1) % MIC_RING] = (unsigned char)(s >> 8);
             g_mic_w = w + 2;
@@ -231,10 +327,12 @@ static int microphone_dispatch(aa_t *a, int id, const unsigned char *b, size_t n
     unsigned long open, maxun; int present; pb_t r;
     g_mic_lg = a->lg;
     if (id == AV_ACK) { if (g_mic_unacked > 0) g_mic_unacked--; g_mic_acks++; return 0; }
-    if (id != 0x8005) return 0;
-    if (audio_uint(b, n, 1, &open, &present) || open > 1) return 1;
+    if (id != 0x8005) { hexline(a, "MICDBG ch7 other", b, n); return 0; }
+    hexline(a, "MICDBG ch7 0x8005", b, n);
+    if (audio_uint(b, n, 1, &open, &present) || open > 1) { a->lg("MICDBG ch7 0x8005 unparsed -> session error"); return 1; }
     if (!open) {
-        a->lg("MIC close (%lu frames sent, %lu acks)", g_mic_sent, g_mic_acks);
+        a->lg("MIC close (%lu frames sent, %lu acks, unacked %d, backlog %u)", g_mic_sent, g_mic_acks, g_mic_unacked, g_mic_w - g_mic_r);
+        hexline(a, "MICDBG close body", b, n);
         g_mic_hold_until = mic_ms() + 4000;       /* keep the speech route for the answer */
         g_mic_on = 0;
         return 0;
@@ -242,9 +340,9 @@ static int microphone_dispatch(aa_t *a, int id, const unsigned char *b, size_t n
     if (audio_uint(b, n, 4, &maxun, &present) || !present || !maxun || maxun > 16) maxun = 2;
     memset(&r, 0, sizeof r); pb_u(&r, 1, 0); pb_u(&r, 2, g_mic_cap_run ? 0 : 1);
     if (g_mic_cap_run) {
-        g_mic_r = g_mic_w; g_mic_unacked = 0; g_mic_maxun = (int)maxun; g_mic_sent = g_mic_acks = 0;
+        g_det_reset = 1; g_mic_r = g_mic_w; g_mic_unacked = 0; g_mic_maxun = (int)maxun; g_mic_sent = g_mic_acks = 0;
         g_mic_on = 1;                             /* capture thread: speech mode -> plugin requests 0x31 */
-        a->lg("MIC open (max_unacked=%lu) -> streaming car microphone", maxun);
+        a->lg("MIC open (max_unacked=%lu) -> streaming car microphone (usb_media=%d speech_want=%d)", maxun, g_usb_media, g_speech_want);
     } else a->lg("MIC open refused: no AA picture, capture not running");
     return send_msg(a, 7, 0, 0x8006, r.b, r.n) != 0;
 }
@@ -254,9 +352,19 @@ static void mic_poll(aa_t *a)
 {
     int k;
     speech_tick();
-    for (k = 0; k < 8 && g_mic_on && g_mic_unacked < g_mic_maxun && g_mic_w - g_mic_r >= MIC_CHUNK; k++) {
+    for (k = 0; k < 8 && g_mic_on && g_mic_unacked < g_mic_maxun; k++) {
         static unsigned char p[8 + MIC_CHUNK];
-        unsigned long long ts = mono_us(); unsigned i, r = g_mic_r;
+        unsigned long long ts; unsigned i, w = g_mic_w, r = g_mic_r;
+        /* The capture thread never waits for the sender: if the phone stopped acking for a
+           while the oldest data is stale (and past MIC_RING already overwritten). Keep only
+           the newest MIC_KEEP bytes instead of sending seconds of old or wrapped audio. */
+        if (w - r > MIC_RING / 2) {
+            if (g_mic_lg) g_mic_lg("MIC backlog %u bytes (%u ms) dropped, kept newest %u ms (unacked=%d)",
+                                   w - r - MIC_KEEP, (w - r - MIC_KEEP) / 32u, MIC_KEEP / 32u, g_mic_unacked);
+            r = w - MIC_KEEP;
+        }
+        if (w - r < MIC_CHUNK) break;
+        ts = mono_us();
         for (i = 0; i < 8; i++) p[i] = (unsigned char)(ts >> (56 - 8 * i));
         for (i = 0; i < MIC_CHUNK; i++) p[8 + i] = g_mic_ring[(r + i) % MIC_RING];
         g_mic_r = r + MIC_CHUNK;

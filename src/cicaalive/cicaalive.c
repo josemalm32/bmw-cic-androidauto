@@ -119,32 +119,44 @@ static volatile uint64_t g_clk_us;
  * does not help (tested). What helps is to let the DSP play out what it has, skip new
  * frames until a fresh IDR and start again with an empty queue ("resync").
  *  - fresh start: once, 2.5 s after the DSP clock started (the start-up backlog is
- *    the biggest one). A second fresh start at 5 s caused a visible double flicker.
- *  - watchdog: if the delay stays above 350 ms for 2 s (not in the first 6 s, at most
- *    every 30 s) -> resync. Result: ~190-350 ms instead of growing without limit, with
- *    one short flicker when it triggers.
+ *    the biggest one), skipped when the measured delay is already below 320 ms (it
+ *    would only cost a flicker). A second fresh start at 5 s caused a visible double
+ *    flicker.
+ *  - watchdog: if the delay stays above 1.2 s for 5 s (not in the first 6 s, at most
+ *    every 90 s) -> resync. Every resync is a short black flicker; with the old limits
+ *    (350 ms for 2 s, every 30 s) scrolling the map was enough to trigger it, so the
+ *    picture flickered regularly. Higher limits trade some lag for far fewer flickers.
  * Delay = time since clock start - PTS of the frame the DSP just shows. The DSP time
  * update message (0xe7, type 1) carries that PTS at offset 20 in 45 kHz ticks.
  * Resync itself (main loop, live.inc): header again + wait for IDR, but the IDR is only
- * requested once all frames sent before the resync have been shown (g_drain_since),
- * otherwise the new IDR queues up behind the old backlog. Fallback after 2.7/2.8 s.
+ * requested once the last frame queued before the resync has been shown (g_last_pts,
+ * 80 ms tolerance), otherwise the new IDR queues up behind the old backlog. The wait is
+ * capped at 350 ms (was 2.7 s): the screen stays black during the wait, and a slightly
+ * early IDR only costs one late frame. Fallback in the main loop after 2.8 s.
  * NOTE: with logs OFF the DSP debug level drops to 1 after 1 s (see live.inc). The
  * fresh start does not depend on DSP messages; whether the type 1 messages (and thus
  * the watchdog/drain) still arrive at level 1 was not verified in the car. */
 static ring_hdr *g_ring;                  /* set in live() */
 static volatile uint32_t g_drain_since;   /* now_us() low 32 bits at resync, 0 = no drain pending */
+static volatile uint32_t g_last_pts;      /* PTS (us) of the last video frame queued to the DSP */
+static volatile int32_t g_cur_delay;      /* latest measured DSP display delay (us) */
 static int g_fresh;                       /* fresh starts done in this DSP session */
 static uint32_t g_last_shown, g_over_since, g_last_trigger;
 static void fresh_start_check(void)
 {
     if (!g_clk) { g_fresh = 0; return; }
     if (g_fresh >= 1 || now_us() - g_clk_us < 2500000u) return;
+    if (g_cur_delay > 0 && g_cur_delay < 320000) {             /* already low: no flicker */
+        g_fresh = 1;
+        lg("FRESH START skipped (delay=%d us)", (int)g_cur_delay);
+        return;
+    }
     g_fresh++; g_resync = 1;
     lg("FRESH START %d", g_fresh);
 }
 static void backlog_watch(const unsigned char *b, unsigned n)
 {
-    uint32_t now, elapsed, shown45, shown, since; int32_t delay;
+    uint32_t now, elapsed, shown45, shown, since, target_pts; int32_t delay;
     if (!g_clk || n < 24) return;
     now = (uint32_t)now_us(); elapsed = now - (uint32_t)g_clk_us;
     memcpy(&shown45, b + 20, 4);
@@ -153,19 +165,21 @@ static void backlog_watch(const unsigned char *b, unsigned n)
     shown = (uint32_t)((uint64_t)shown45 * 1000u / 45u);       /* 45 kHz -> us */
     if (shown > elapsed + 1000000u) return;                     /* implausible */
     delay = (int32_t)(elapsed - shown);
+    g_cur_delay = delay;
     since = g_drain_since;
     if (since) {                                                /* resync pending */
-        if (now - since >= 2700000u) { g_drain_since = 0; lg("DRAIN %d (timeout)", (int)delay); return; }
-        if ((int32_t)shown >= (int32_t)(since - (uint32_t)g_clk_us) - 100000) {
-            if (g_ring) g_ring->want_idr = 1;                   /* backlog shown -> fresh IDR now */
-            g_drain_since = 0; lg("DRAIN %d", (int)delay);
+        target_pts = g_last_pts;
+        if ((target_pts && (int32_t)shown >= (int32_t)target_pts - 80000) || now - since >= 350000u) {
+            if (g_ring) g_ring->want_idr = 1;                   /* backlog shown (or 350 ms cap) -> fresh IDR now */
+            g_drain_since = 0;
+            lg("DRAIN %d%s", (int)delay, now - since >= 350000u ? " (cap)" : "");
         }
         return;
     }
     if (elapsed < 6000000u) return;
-    if (delay <= 350000) { g_over_since = 0; return; }
+    if (delay <= 1200000) { g_over_since = 0; return; }
     if (!g_over_since) { g_over_since = now; return; }
-    if (now - g_over_since < 2000000u || now - g_last_trigger < 30000000u) return;
+    if (now - g_over_since < 5000000u || now - g_last_trigger < 90000000u) return;
     g_last_trigger = now; g_over_since = 0; g_resync = 1;
     lg("BACKLOG %d us", (int)delay);
 }

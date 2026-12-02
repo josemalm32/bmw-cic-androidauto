@@ -207,6 +207,7 @@ static int live_once(ring_hdr *r, uint32_t vlead)
     d.h = d.dbg = d.cmd = d.strm = 0; d.have_mem = 0;
     d.buf_back = d.started = d.stopped = d.errors = d.fatal = 0; d.mra = 0;
     g_clk = 0; g_afull = 0; g_resync = 0; g_apts = 0; g_aframes = 0; g_drain_since = 0;
+    g_last_pts = 0; g_cur_delay = 0;
     memset(g_ac, 0, sizeof g_ac);
     if (g_ar) { int c; for (c = 0; c < 3; c++) { g_ac[c].rpos = g_ar->wpos[c]; g_ac[c].gen = g_ar->gen[c]; } }
     r->rpos = r->wpos; r->want_idr = 1;
@@ -219,9 +220,9 @@ static int live_once(ring_hdr *r, uint32_t vlead)
         rp = r->rpos; wp = r->wpos; now = now_us();
         if (g_resync) {                    /* fresh start / backlog watchdog (cicaalive.c) */
             /* Header again and skip frames until an IDR, but do NOT ask for the IDR yet:
-               backlog_watch() requests it once the DSP has shown everything sent before
-               now, so the IDR does not queue up behind the old backlog. Fallback: the
-               periodic re-request below fires 2.8 s from now. */
+               backlog_watch() requests it once the DSP has shown the last frame sent before
+               now (at most 350 ms later), so the IDR does not queue up behind the old
+               backlog. Fallback: the periodic re-request below fires 2.8 s from now. */
             g_resync = 0; cfg_gen = 0; waiting_idr = 1;
             last_idr_req = now - 200000u;
             g_drain_since = (uint32_t)now ? (uint32_t)now : 1u;
@@ -283,6 +284,7 @@ static int live_once(ring_hdr *r, uint32_t vlead)
             else if (g_vmode == 1 && g_clk) { if (prop(121, 3, 0)) { rc = 1; break; } }          /* free-run: no PTS */
             else if (prop(121, 3, 0) || prop(14, 0, g_vmode == 2 && g_clk ? 0xffffffffu : pts)) { rc = 1; break; }
             if (video_data(rbuf + rp + sizeof h, h.len) || pkt_flush()) { rc = 1; break; }
+            if (g_clk && pts) g_last_pts = pts;
             if (waiting_idr) lg("FIRST IDR sent len=%u", (unsigned)h.len);
             if (!g_clk && !prefilled) {
                 uint64_t tw;

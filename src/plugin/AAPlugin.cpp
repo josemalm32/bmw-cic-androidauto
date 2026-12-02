@@ -59,6 +59,7 @@ public:
     void addHandlerWithMap(unsigned, const Delegate<bool, const Map<unsigned, Variant>&, void, void, void>&);
     void addHandlerWithMap(unsigned, unsigned, const Delegate<bool, const Map<unsigned, Variant>&, void, void, void>&);
     void updateModel(unsigned, const char*);
+    void updateModel(unsigned, const BasicString<unsigned short>&);
     void triggerEvent(unsigned);
 private:
     unsigned int reserved[128];   /* deliberately oversized (native layout >= 268 B) */
@@ -175,8 +176,48 @@ struct UiGuard {
     ~UiGuard() { if (locked) pthread_mutex_unlock(g_ui_mtx); }
 };
 #include "aap_i18n.h"
-/* Every model text goes out translated (English texts are the keys, see aap_i18n.h). */
-static inline void ui(bmw::PluginApp* a, unsigned m, const char* v) { UiGuard g; v = tr(v); a->updateModel(m, v ? v : ""); }
+/* Every model text goes out translated (English texts are the keys, see aap_i18n.h).
+ * Texts are UTF-8. updateModel(unsigned, const char*) widens each byte as Latin-1, so
+ * they are sent as UTF-16 through updateModel(unsigned, const BasicString<ushort>&)
+ * (approach from PR #38 by 0lfu). The BasicString<ushort> constructor/destructor come
+ * from dlsym; without them the char* call gets Latin-1 bytes (the accents of
+ * es/de/fr/it/nl/pt still show) and '?' for anything else. */
+typedef void (*U16Ctor)(void*, const unsigned short*);
+typedef void (*U16Dtor)(void*);
+static struct { U16Ctor ctor; U16Dtor dtor; } g_u16;   /* .bss: 0 until u16_init() */
+static unsigned utf8_next(const unsigned char** pp) {
+    const unsigned char* p = *pp; unsigned c = *p++;
+    if (c >= 0xc0u && c < 0xe0u && (p[0] & 0xc0u) == 0x80u) { c = ((c & 0x1fu) << 6) | (p[0] & 0x3fu); p += 1; }
+    else if (c >= 0xe0u && c < 0xf0u && (p[0] & 0xc0u) == 0x80u && (p[1] & 0xc0u) == 0x80u) {
+        c = ((c & 0x0fu) << 12) | ((p[0] & 0x3fu) << 6) | (p[1] & 0x3fu); p += 2;
+    } else if (c >= 0x80u) c = '?';
+    *pp = p; return c;
+}
+static void u16_init() {
+    void* self = dlopen(0, 2);
+    if (self) {
+        g_u16.ctor = (U16Ctor)dlsym(self, "_ZN3bmw11BasicStringItEC1EPKt");
+        g_u16.dtor = (U16Dtor)dlsym(self, "_ZN3bmw11BasicStringItED1Ev");
+    }
+}
+static void ui(bmw::PluginApp* a, unsigned m, const char* v) {
+    v = tr(v);
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(v ? v : "");
+    if (g_u16.ctor && g_u16.dtor) {
+        unsigned short w[200]; unsigned n = 0;
+        while (*p && n + 1 < sizeof w / sizeof w[0]) w[n++] = (unsigned short)utf8_next(&p);
+        w[n] = 0;
+        unsigned ws[4] = {0, 0, 0, 0};          /* bmw::BasicString<unsigned short> (one pointer) */
+        g_u16.ctor(ws, w);
+        { UiGuard g; a->updateModel(m, *reinterpret_cast<const bmw::BasicString<unsigned short>*>(ws)); }
+        g_u16.dtor(ws);
+        return;
+    }
+    char b[200]; unsigned n = 0;
+    while (*p && n + 1 < sizeof b) { unsigned c = utf8_next(&p); b[n++] = (char)(c <= 0xffu ? c : '?'); }
+    b[n] = 0;
+    UiGuard g; a->updateModel(m, b);
+}
 static int spawn(void* (*fn)(void*)) {
     int tid = 0; int rc = pthread_create(&tid, 0, fn, 0);
     if (rc == 0) pthread_detach(tid);
@@ -188,6 +229,7 @@ static const char* snap(const char* src, char* buf, unsigned int cap) {
     buf[i] = 0; return buf;
 }
 static void status_line(bmw::PluginApp* app);
+static void language_activate(bmw::PluginApp* app);
 static void add(bmw::PluginApp* app, unsigned id, bool (*stub)(void*, const bmw::Parcel&)) {
     Handler h; h.object = app; h.stub = stub; app->addHandler(id, h);
 }
@@ -383,30 +425,6 @@ static int iba_signatures() {
     }
     if (g_logs) { char b[112]; unsigned n = put_str(b, 0, "HmiMain profile "); n = put_str(b, n, pr->name); b[n] = 0; alog(b); }
     return 1;
-}
-/* HMI thread: (re)read the CIC language so the next texts follow it. Only after a
- * HmiMain profile matched, and only on a build whose addresses for the MMI proxy are
- * known (E9x, or a profile that translates 0x08be9fb0); otherwise English stays. */
-static void lang_why(int code, const char* why) {   /* each reason logged once */
-    static int logged;
-    if (!g_logs || (logged & (1 << code))) return;
-    logged |= 1 << code; alog(why);
-}
-static void lang_refresh() {
-    if (pthread_self() != g_hmi_tid) { lang_why(0, "CIC language: not the HMI thread"); return; }
-    if (!iba_profile_select()) { lang_why(1, "CIC language: no HmiMain profile"); return; }
-    if (g_iba_profile != &kIbaProfiles[0] && iba_a(0x08be9fb0UL) == 0x08be9fb0UL) { lang_why(2, "CIC language: profile without language addresses"); return; }
-    typedef void* (*MmiFactory)(unsigned);
-    typedef int (*GetLanguage)(void*, int*);
-    void* mmi = ((MmiFactory)iba_a(0x08be9fb0UL))(1);
-    if (!mmi) { lang_why(3, "CIC language: no MMI proxy"); return; }
-    void* prop = iba_off(mmi, 0x750);
-    unsigned long vp = *(unsigned long*)prop;   /* CCurrentLanguage or its property bases */
-    if (vp != iba_a(0x09213980UL) && vp != iba_a(0x09231840UL) && vp != iba_a(0x09231814UL)) { alog("CIC language: unexpected property"); return; }
-    int raw = 0;
-    if (!((GetLanguage)iba_a(0x08bea500UL))(prop, &raw)) { lang_why(4, "CIC language: not valid yet"); return; }
-    if (g_logs && raw != g_lang_raw) { g_lang_raw = raw; alog_val("CIC language", raw); }
-    g_lang = aap_lang_from_cic(raw);
 }
 static int iba_list(void* proxy, unsigned offset, void* cb, int property = 0) {
     typedef int (*AddListener)(void*, void*, void*, unsigned);
@@ -894,7 +912,6 @@ static unsigned long g_aux_run[16], g_aux_run_vt[12], g_aux_parcel[16];
 static unsigned long g_aux_mtx[16];
 static int g_aux_mtx_ok = 0, g_aux_pending = 0, g_speech_have = 0;
 static volatile int g_aux_job_connect = 0;
-static volatile int g_aux_job_lang = 0;   /* read the CIC language on the HMI thread */
 static unsigned short g_speech_h = 0;
 static void speech_apply() {
     int want = g_live_disp && g_aa_speech_want && g_aa_speech_want();
@@ -925,12 +942,6 @@ static void aux_cb(void* epoch, int, void* runnable) {
         if (g_aux_job_connect) {
             g_aux_job_connect = 0;
             if (g_app && autoconnect_ready()) { alog("autoconnect"); onConnect(g_app, *reinterpret_cast<const bmw::Parcel*>(g_aux_parcel)); }
-        }
-        if (g_aux_job_lang) {   /* page/button handlers run on a plugin thread: read here */
-            g_aux_job_lang = 0;
-            int before = g_lang;
-            lang_refresh();
-            if (g_lang != before && g_app) status_line(g_app);
         }
         speech_apply();
     }
@@ -1192,6 +1203,7 @@ static void keys_install();
 static bool onConnect(void* obj, const bmw::Parcel&) {
     bmw::PluginApp* app = static_cast<bmw::PluginApp*>(obj);
     g_user_off = 0;
+    language_activate(app);
     status_line(app);
     location_activate(app);
     keys_install();
@@ -1238,8 +1250,6 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
 static void status_line(bmw::PluginApp* app) {
     static const char* const kMode[MODE_COUNT] = {"Normal", "Centred", "Left", "Right", "Stretched", "Full screen"};
     g_iba_keep_audio = file_exists(AAP_AAUDIO_ON);
-    if (pthread_self() == g_hmi_tid) lang_refresh();
-    else { g_aux_job_lang = 1; aux_queue(); }   /* texts follow once the HMI thread has read it */
     static const char* const kBtnText[] = {"Connect", "Disconnect", "Zoom Mode", "Switch Audio", "Logging", "Autoconnect"};
     for (unsigned i = 0; i < sizeof kBtnText / sizeof kBtnText[0]; ++i) ui(app, MODEL_BTN_FIRST + i, kBtnText[i]);
     char b[128]; unsigned n = put_str(b, 0, tr("Screen: "));
@@ -1250,7 +1260,13 @@ static void status_line(bmw::PluginApp* app) {
     b[n] = 0;
     ui(app, MODEL_SCREEN, b);
 }
-static bool onPageFocus(void* obj, const KeyMap&) { status_line(static_cast<bmw::PluginApp*>(obj)); return false; }
+static void language_activate(bmw::PluginApp* app);
+static bool onPageFocus(void* obj, const KeyMap&) {
+    bmw::PluginApp* app = static_cast<bmw::PluginApp*>(obj);
+    language_activate(app);
+    status_line(app);
+    return false;
+}
 /* Disconnect: ask libcicaa to end the AA session properly (ByeByeRequest). The phone
  * closes AA, the poll thread sees the session end and stops the display. A later
  * Connect works without re-plugging the cable (libcicaa V59/V60). */
@@ -1305,14 +1321,17 @@ static bool onLogs(void* obj, const bmw::Parcel&) {
  * The PluginApp/Parcel/BasicString<ushort> functions are looked up with dlsym, exactly
  * as in the build tested in the car: if a firmware lacks one of them the plugin still
  * loads and only the position forwarding is off. */
-enum { DATA_LOCATION = 230 };
+enum { DATA_LOCATION = 230, DATA_LANGUAGE = 231 };
 typedef void (*AddDataUpdateHandler)(bmw::PluginApp*, unsigned, const Handler&);
 typedef void (*ActivateDataUpdate)(bmw::PluginApp*, unsigned, bool);
 typedef bool (*ReadWString)(const bmw::Parcel*, void*);
+typedef bool (*ReadUInt32)(const bmw::Parcel*, unsigned*);
 typedef void (*WStringFn)(void*);
 typedef const unsigned short* (*WStringCStr)(const void*);
 static struct { ActivateDataUpdate activate; ReadWString read; WStringFn ctor, dtor; WStringCStr c_str; int ok; } g_vd;
 static unsigned g_gps_n = 0;
+static ReadUInt32 g_lang_u32;
+static int g_lang_ok, g_lang_act;
 static long g_gps_log_ms = 0;
 static int parse_int(const char** p, int* v) {
     const char* s = *p; int neg = 0, any = 0; unsigned u = 0;
@@ -1340,6 +1359,33 @@ static bool onLocation(void*, const bmw::Parcel& parcel) {
     if (g_aa_input && g_aa_busy && g_aa_busy()) g_aa_input(CICAA_IN_LOCATION, lat, lon);
     return true;
 }
+/* RHMI data model mmi.language (raDataRequestModel 231): the CIC system language, read
+ * without HmiMain addresses, so it works on every profile (approach from PR #38 by 0lfu).
+ * Sent as a UInt32 (a number as wide string is accepted too); see aap_lang_from_cic().
+ * Activated when the page opens and on Connect; a change relabels the page. */
+static bool onLanguage(void* obj, const bmw::Parcel& parcel) {
+    unsigned v = 0; int ok = 0;
+    if (g_lang_u32 && g_lang_u32(&parcel, &v)) ok = 1;
+    else if (g_vd.ok) {
+        unsigned ws[4] = {0, 0, 0, 0};
+        char text[16]; unsigned n = 0;
+        g_vd.ctor(ws);
+        const unsigned short* w = g_vd.read(&parcel, ws) ? g_vd.c_str(ws) : 0;
+        for (; w && w[n] && n + 1 < sizeof text; ++n) text[n] = (char)w[n];
+        text[n] = 0;
+        g_vd.dtor(ws);
+        const char* p = text; int iv = 0;
+        if (w && parse_int(&p, &iv) && iv > 0) { v = (unsigned)iv; ok = 1; }
+    }
+    if (!ok) { alog("CIC language: unreadable mmi.language update"); return true; }
+    if ((int)v != g_lang_raw) {
+        g_lang_raw = (int)v;
+        alog_val("CIC language (mmi.language)", (int)v);
+        int l = aap_lang_from_cic((int)v);
+        if (l != g_lang) { g_lang = l; if (obj) status_line(static_cast<bmw::PluginApp*>(obj)); }
+    }
+    return true;
+}
 static void location_init(bmw::PluginApp* app) {
     void* self = dlopen(0, 2);
     AddDataUpdateHandler add = 0;
@@ -1350,16 +1396,26 @@ static void location_init(bmw::PluginApp* app) {
         g_vd.ctor = (WStringFn)dlsym(self, "_ZN3bmw11BasicStringItEC1Ev");
         g_vd.dtor = (WStringFn)dlsym(self, "_ZN3bmw11BasicStringItED1Ev");
         g_vd.c_str = (WStringCStr)dlsym(self, "_ZNK3bmw11BasicStringItE5c_strEv");
+        g_lang_u32 = (ReadUInt32)dlsym(self, "_ZNK3bmw6Parcel10readUInt32ERj");
     }
     if (add && g_vd.activate && g_vd.read && g_vd.ctor && g_vd.dtor && g_vd.c_str) {
         Handler h; h.object = app; h.stub = &onLocation;
         add(app, DATA_LOCATION, h);
         g_vd.ok = 1;
     }
+    if (add && g_vd.activate && (g_lang_u32 || g_vd.ok)) {
+        Handler hl; hl.object = app; hl.stub = &onLanguage;
+        add(app, DATA_LANGUAGE, hl);
+        g_lang_ok = 1;
+    }
     alog_val("GPS data update", g_vd.ok);
+    alog_val("CIC language data update", g_lang_ok);
 }
 static void location_activate(bmw::PluginApp* app) {
     if (g_vd.ok) g_vd.activate(app, DATA_LOCATION, true);
+}
+static void language_activate(bmw::PluginApp* app) {
+    if (g_lang_ok && app && !g_lang_act) { g_lang_act = 1; g_vd.activate(app, DATA_LANGUAGE, true); }
 }
 
 /* ======================= steering-wheel / panel skip keys -> phone ======================= */
@@ -1504,6 +1560,7 @@ extern "C" void* aap_create(bmw::IDispatcher& dispatcher, const char* name,
     app->addHandlerWithMap(PAGE_MAIN, 1, page);         /* page opened -> fresh status line */
     app->addHandlerWithMap(PAGE_MAIN_FIRST, 1, page);
     location_init(app);
+    u16_init();
     g_hmi_tid = pthread_self();
     g_ui_ready = (pthread_mutex_init(g_ui_mtx, 0) == 0);
     g_app = app;

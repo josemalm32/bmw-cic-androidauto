@@ -13,6 +13,10 @@
 #define MBEDTLS_PLATFORM_C
 #define MBEDTLS_NO_PLATFORM_ENTROPY
 #define MBEDTLS_SELF_TEST
+/* __warn_unused_result__ exists since GCC 3.4; our ntosh-gcc 3.3.5 warns on every use. */
+#if defined(__GNUC__) && __GNUC__ * 100 + __GNUC_MINOR__ < 304
+#define MBEDTLS_CHECK_RETURN
+#endif
 #define MBEDTLS_ERROR_C
 #define MBEDTLS_VERSION_C
 

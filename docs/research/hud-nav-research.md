@@ -133,3 +133,18 @@ Primera pasada con un desensamblador SH mínimo propio (descartado; luego capsto
 2. RE offline de los ids de HUD_Terminal.
 3. Captura MOST en un F10/E60 con HUD.
 4. Prototipo: el plugin crea una instancia propia en HUD_Terminal y dibuja unos 18 iconos vectoriales propios según `event/side/turn_number`, más distancia y calle con TextareaSetText, solo si `CPxyNavigationInfo::StatusGuidance` está inactivo.
+
+## 6. Cómo hacer la captura (opciones)
+De más barata a más cara:
+
+1. **Traza del propio CIC (sin hardware, recomendada primero).** HUDControl ya tiene trazas útiles: `HUDTerminal EVENT : FuncID = 0x%x`, `sending to MOST: dist=%s unit=%s`, `log dev event, REASON/FBlockKey/Function` y el `re-init` con los contadores. Subiendo el nivel de traza HB del componente `hudcontrol`, salen por el log del CIC (mismo mecanismo que los `CICMC…LOGFILE.DAT` del USB). Da el FBlockKey real (¿0x82?), la secuencia de FktIDs y los textos; **no** da los bytes de payload. Pendiente: averiguar offline cómo se activa esa traza.
+2. **Hook propio en el CIC (sin hardware).** El plugin vive en HmiMain y no ve el tráfico del proceso de nav. Haría falta un programa aparte que escuche la capa MOST de QNX (driver/resource manager que usan ambos procesos). Da los bytes reales (FBlock, InstID, FktID, OpType, payload). Requiere RE extra del canal y confirmar que escuchar no rompe nada.
+3. **Sniffer MOST25 óptico por hardware** (tipo OptoLyzer) en el anillo. Lo más fiable y completo; equipo caro y difícil de conseguir.
+
+Sesión de prueba, sea cual sea el método:
+1. Coche con HUD y KOMBI compatible (F10/F01 o E60 con HUD; el E9x no sirve).
+2. Guiado **nativo** del CIC: 2–3 giros, una rotonda y una salida de autopista.
+3. Cambiar en el menú del HUD lo que se muestra (provoca HUDSelection/AdjustHUD).
+4. Guardar log/captura y la codificación (`GUIDING_KOMBI_HUD`, `COMINGSTREET_KOMBI_HUD`).
+
+Objetivo: la secuencia CreateInstance (0x200) → FrameAddItem (0x22B) → ImageAddPolygon (0x21D) / TextareaSetText (0x210), con sus bytes, para replicarla desde el plugin.

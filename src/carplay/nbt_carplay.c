@@ -137,6 +137,9 @@ static void* ncm_notify(void* arg)
     return 0;
 }
 
+#define MFI_DEFAULT_CERT "/mnt/hbdebug/aap/carplay/mfi.p7b"
+#define MFI_DEFAULT_KEY "/mnt/hbdebug/aap/carplay/mfi.pk8"
+
 /* Use the file only if it is the exact certificate returned by the signer. */
 static int check_mfi_cert(const char* path)
 {
@@ -186,11 +189,38 @@ static int probe_usb(void)
     return rc ? 1 : 0;
 }
 
+/* Read the authentication chip and have it sign one test digest; the certificate is saved for the bench. */
+static int probe_acp(const char* out)
+{
+    static const unsigned char digest[20] = "cic_carplay acp test";
+    const unsigned char* cert;
+    unsigned char sig[128];
+    unsigned n, sl = 0;
+    FILE* f;
+    if (!access(MFI_DEFAULT_KEY, R_OK) && (cp_random_init() || acp_use_files(MFI_DEFAULT_CERT, MFI_DEFAULT_KEY)))
+        return 1;
+    if (acp_cert(&cert, &n)) {
+        say("acp probe: no authentication chip");
+        return 1;
+    }
+    if (out && (f = fopen(out, "wb")) != 0) {
+        fwrite(cert, 1, n, f);
+        fclose(f);
+        say("acp probe: certificate saved to %s", out);
+    }
+    if (acp_sign(digest, sizeof(digest), sig, &sl)) {
+        say("acp probe: signing failed");
+        return 1;
+    }
+    say("acp probe: ok (certificate %u bytes, signature %u bytes)", n, sl);
+    return 0;
+}
+
 static int usage(void)
 {
     fprintf(stderr, "usage: nbt_carplay [--stop-after usb|iap2|net|airplay|video [--seconds N]] [--pcap FILE] "
                     "[--dump FILE] [--audio-dump DIR] [--no-audio] [--no-mic] [--fps N] [--knob-invert] "
-                    "--mfi-cert PATH [--state DIR] [--fifo PATH|none] [--input PATH]\n");
+                    "[--mfi-cert PATH [--mfi-key PATH]] [--state DIR] [--fifo PATH|none] [--input PATH]\n");
     fprintf(stderr, "       cic_carplay --probe-usb\n");
     return 2;
 }
@@ -202,11 +232,14 @@ int main(int argc, char** argv)
     struct stream* carkit;
     char mac[20];
     const char* mfi_cert = 0;
+    const char* mfi_key = 0;
     pthread_t t;
     int i, r;
     setvbuf(stdout, 0, _IOLBF, 0);
     if (argc == 2 && !strcmp(argv[1], "--probe-usb"))
         return probe_usb();
+    if (argc >= 2 && argc <= 3 && !strcmp(argv[1], "--probe-acp"))
+        return probe_acp(argc == 3 ? argv[2] : 0);
     g_opt.width = 800;
     g_opt.height = 480;
     g_opt.fps = 30;
@@ -247,6 +280,9 @@ int main(int argc, char** argv)
         } else if (!strcmp(a, "--mfi-cert") && v) {
             mfi_cert = v;
             ++i;
+        } else if (!strcmp(a, "--mfi-key") && v) {
+            mfi_key = v;
+            ++i;
         } else if (!strcmp(a, "--state") && v) {
             g_opt.state_dir = v;
             ++i;
@@ -270,21 +306,31 @@ int main(int argc, char** argv)
     }
     if (g_opt.fps < 15 || g_opt.fps > 60 || g_opt.seconds < 0)
         return usage();
+    if (cp_random_init()) {
+        say("nbt_carplay: no random numbers");
+        return 1;
+    }
+    /* No chip on the CIC: the accessory certificate (.p7b) and its PKCS#8 key (.pk8) installed next to the
+     * plugin are used by default; --mfi-cert alone still means "check against the chip". */
+    if (!mfi_cert && !mfi_key && !access(MFI_DEFAULT_CERT, R_OK) && !access(MFI_DEFAULT_KEY, R_OK)) {
+        mfi_cert = MFI_DEFAULT_CERT;
+        mfi_key = MFI_DEFAULT_KEY;
+    }
     if (!mfi_cert) {
-        say("mfi: --mfi-cert requires a public PKCS#7 certificate file");
+        say("mfi: no certificate: install %s and %s, or pass --mfi-cert (and --mfi-key)",
+            MFI_DEFAULT_CERT, MFI_DEFAULT_KEY);
         return usage();
     }
-    if (check_mfi_cert(mfi_cert))
+    if (mfi_key) {
+        if (acp_use_files(mfi_cert, mfi_key))
+            return 1;
+    } else if (check_mfi_cert(mfi_cert))
         return 1;
     signal(SIGTERM, stopped);
     signal(SIGINT, stopped);
     signal(SIGPIPE, SIG_IGN);
     say("nbt_carplay: %dx%d at %d fps, state in %s%s%s", g_opt.width, g_opt.height, g_opt.fps, g_opt.state_dir,
         g_opt.stop_after ? ", stop after " : "", g_opt.stop_after ? steps[g_opt.stop_after] : "");
-    if (cp_random_init()) {
-        say("nbt_carplay: no random numbers");
-        return 1;
-    }
     if (airplay_identity())
         return 1;
     if (pthread_create(&t, 0, watch, 0))

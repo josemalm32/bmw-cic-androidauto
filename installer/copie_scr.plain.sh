@@ -66,6 +66,17 @@ if [ -f "$USB/AAHU.CRT" ] && [ -f "$USB/AAHU.KEY" ]; then
 elif [ ! -f "$DIR/hu.crt" ]; then
  echo "WARNING no AAHU.CRT/AAHU.KEY on the stick and none installed: Android Auto will not connect"
 fi
+# CarPlay MFi identity (no auth chip on the CIC): accessory certificate PKCS#7 + PKCS#8 key.
+MP=; MK=
+for F in "$USB/MFI.P7B" "$USB/mfi.p7b"; do [ -f "$F" ] && MP="$F"; done
+for F in "$USB/MFI.PK8" "$USB/mfi.pk8"; do [ -f "$F" ] && MK="$F"; done
+if [ -n "$MP" ] && [ -n "$MK" ]; then
+ mkdir -p "$DIR/carplay" || { flush; exit 82; }
+ inst "$MP" "$DIR/carplay/mfi.p7b" 600 || { flush; exit 82; }
+ inst "$MK" "$DIR/carplay/mfi.pk8" 600 || { flush; exit 82; }
+elif [ -n "$MP$MK" ]; then
+ echo "WARNING MFI.P7B and MFI.PK8 must both be on the stick: CarPlay identity not installed"
+fi
 # Optional settings from the stick root (geom.txt, keymap.txt, vlead_ms.txt,
 # video.txt, driver.txt, gps.txt, any letter case).
 # File on the stick -> installed; not on the stick (or first word "default") -> the

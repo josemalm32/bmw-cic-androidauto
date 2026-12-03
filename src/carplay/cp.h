@@ -66,6 +66,8 @@ void cp_reached(int step);             /* a --stop-after step is done */
 /* ---- cp_acp.c: the car's Apple authentication chip ---- */
 
 int acp_open(void);
+/* software signer from the accessory certificate (.p7b, DER or PEM) and PKCS#8 key (.pk8); no chip used */
+int acp_use_files(const char* cert_path, const char* key_path);
 int acp_cert(const unsigned char** cert, unsigned* n);
 int acp_sign(const unsigned char* challenge, unsigned clen, unsigned char* sig, unsigned* slen);
 int acp_major(void);   /* authentication protocol major version (2 = 2.0B/C: SHA-1 digests) */

@@ -1,10 +1,8 @@
 #!/bin/sh
 # Bench launcher. Run with Android Auto idle and the AAPlugin page open.
 set -eu
-if [ "$#" -ne 1 ]; then
-    echo "Usage: $0 /path/to/accessory.p7b" >&2
-    exit 2
-fi
+# MFi: with no argument the receiver uses /mnt/hbdebug/aap/carplay/mfi.p7b + mfi.pk8
+# (installed from MFI.P7B / MFI.PK8 on the stick). Extra arguments go to cic_carplay.
 base=/mnt/hbdebug/aap
 fifo=/tmp/aap.carplay.input
 lock=/tmp/aap.carplay.lock
@@ -24,6 +22,6 @@ trap 'exit 143' TERM
 rm -f "$fifo"
 umask 077
 mkfifo "$fifo"
-"$base/cic_carplay" --mfi-cert "$1" &
+"$base/cic_carplay" "$@" &
 receiver=$!
 wait "$receiver"

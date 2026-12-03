@@ -7,6 +7,7 @@
 #define MBEDTLS_POLY1305_C
 #define MBEDTLS_CHACHAPOLY_C
 #define MBEDTLS_HKDF_C
+#define MBEDTLS_ECDSA_C             /* software MFi signer with an EC (ACP 3.0) key */
 #define MBEDTLS_X509_CREATE_C
 #define MBEDTLS_X509_CRT_WRITE_C
 #define MBEDTLS_PK_WRITE_C

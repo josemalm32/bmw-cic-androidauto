@@ -660,6 +660,8 @@ static void menu_restore() {
  * is made visible after 4 ticks without a correction, at the latest after 12 ticks. */
 static short g_geo_seen[2][4];
 static int g_geo_stable = 0, g_geo_ticks = 0, g_geo_visible = 0;
+static int g_geo_after_visible = 0, g_geo_late_changes = 0;
+static int c13_active();
 static void geo_read(short r[2][4]) {
     for (unsigned i = 0; i < 2; ++i) for (unsigned j = 0; j < 4; ++j)
         r[i][j] = ((short*)iba_off(g_iba_sink, (i ? 0xbfc : 0xb78) + 124))[j];
@@ -668,12 +670,25 @@ static void geometry_hold(bmw::PluginApp* app) {
     if (!g_iba_layer || !g_iba_sink || !g_iba_mgr) {
         for (unsigned i = 0; i < 2; ++i) for (unsigned j = 0; j < 4; ++j) g_geo_seen[i][j] = 0;
         g_geo_stable = g_geo_ticks = g_geo_visible = 0;
+        g_geo_after_visible = g_geo_late_changes = 0;
         return;
     }
     short cur[2][4]; geo_read(cur);
     int changed = 0;
     for (unsigned i = 0; i < 2; ++i) for (unsigned j = 0; j < 4; ++j) if (cur[i][j] != g_geo_seen[i][j]) changed = 1;
-    if (changed) { g_geo_stable = 0; iba_apply_geometry(app); geo_read(g_geo_seen); }
+    if (g_geo_visible) ++g_geo_after_visible;
+    /* c13f: on C13 every sink update may make the CIC reprogram all video ports
+     * (setVideoPathInHW has no "path already active" check there). After ~3 s of a
+     * visible layer we stop touching the sink and only log what the CIC changes. */
+    if (changed && c13_active() && g_geo_after_visible > 12) {
+        char b[160]; unsigned n = put_str(b, 0, "C13 geometry changed by CIC (not reapplied) n=");
+        n = put_int(b, n, ++g_geo_late_changes);
+        for (unsigned i = 0; i < 2; ++i) { n = put_str(b, n, i ? " dst=" : " srcr=");
+            for (unsigned j = 0; j < 4; ++j) { if (j) n = put_str(b, n, ","); n = put_int(b, n, cur[i][j]); } }
+        b[n] = 0; alog(b); geo_read(g_geo_seen); changed = 0;
+    }
+    if (changed) { g_geo_stable = 0; iba_apply_geometry(app); geo_read(g_geo_seen);
+        if (c13_active() && g_geo_visible) alog_val("C13 geometry reapplied tick", g_geo_after_visible); }
     ++g_geo_ticks; ++g_geo_stable;
     if (!g_geo_visible && (g_geo_stable >= 4 || g_geo_ticks >= 12)) {
         unsigned long* vt = *(unsigned long**)g_iba_mgr;
@@ -681,6 +696,58 @@ static void geometry_hold(bmw::PluginApp* app) {
         ((SetAlpha)vt[14])(g_iba_mgr, 26, 255);
         g_geo_visible = 1; alog("video layer visible");
     }
+}
+/* c13e diagnostics (E90 C13 only, HMI thread, every auto_tick while the layer is visible).
+ * The C13 shows the first AA picture and then freezes although the DSP keeps showing
+ * frames. This build:
+ *  - logs sink source/rectangles and layer 26/menu alpha every 2 s (logs ON),
+ *  - dumps sloginfo to logs/slog_N.txt at +6 s, +20 s, +45 s (logs ON),
+ *  - refresh test: +10 s re-enable layer 26 (enable(1) only), from +20 s every 10 s
+ *    toggles the layer off/on (forces the CIC to reprogram the capture). Logged as
+ *    "C13 refresh N" with the time, so the tester's "picture moved at" can be matched. */
+static long g_c13_t0 = 0, g_c13_last_dump = 0;
+static int g_c13_slog = 0;
+static void c13_log_state(long t) {
+    char b[200]; unsigned n = put_str(b, 0, "C13 t="); n = put_int(b, n, (int)t);
+    typedef int (*Get)(void*, int*); int source = -1;
+    int rc = ((Get)iba_a(0x08ce4890UL))(iba_off(g_iba_sink, 0xc80), &source);
+    n = put_str(b, n, " src="); n = put_int(b, n, rc ? source : -1);
+    short r[2][4]; geo_read(r);
+    for (unsigned i = 0; i < 2; ++i) { n = put_str(b, n, i ? " dst=" : " srcr=");
+        for (unsigned j = 0; j < 4; ++j) { if (j) n = put_str(b, n, ","); n = put_int(b, n, r[i][j]); } }
+    unsigned long* vt = *(unsigned long**)g_iba_mgr;
+    typedef int (*GetAlpha)(void*, unsigned, unsigned char*);
+    unsigned char a = 0; int ok = ((GetAlpha)vt[15])(g_iba_mgr, 26, &a);
+    n = put_str(b, n, " a26="); n = put_int(b, n, ok ? a : -1);
+    if (g_menu_idx >= 0) { unsigned char m = 0; ok = ((GetAlpha)vt[15])(g_iba_mgr, (unsigned)g_menu_idx, &m);
+        n = put_str(b, n, " amenu="); n = put_int(b, n, ok ? m : -1); }
+    b[n] = 0; alog(b);
+}
+static void c13_slog(long t) {
+    char cmd[160]; unsigned n = put_str(cmd, 0, "sloginfo > " AAP_LOGDIR "/slog_");
+    n = put_int(cmd, n, ++g_c13_slog); n = put_str(cmd, n, ".txt 2>&1"); cmd[n] = 0;
+    int pid = -1;
+    if (file_exists("/bin/ksh")) pid = spawnl(P_NOWAIT, "/bin/ksh", "ksh", "-c", cmd, (char*)0);
+    else if (file_exists("/proc/boot/ksh")) pid = spawnl(P_NOWAIT, "/proc/boot/ksh", "ksh", "-c", cmd, (char*)0);
+    else if (file_exists("/bin/sh")) pid = spawnl(P_NOWAIT, "/bin/sh", "sh", "-c", cmd, (char*)0);
+    char b[80]; n = put_str(b, 0, "C13 sloginfo t="); n = put_int(b, n, (int)t);
+    n = put_str(b, n, " pid="); n = put_int(b, n, pid); b[n] = 0; alog(b);
+}
+static int c13_active() { return g_iba_profile && g_iba_profile->xlat == kXlatC13; }
+static void c13_diag(long now) {
+    if (!c13_active()) return;
+    if (!g_iba_layer || !g_geo_visible || !g_iba_mgr || !g_iba_sink) {
+        g_c13_t0 = 0; g_c13_slog = 0; return;
+    }
+    if (!g_c13_t0) { g_c13_t0 = now; g_c13_last_dump = 0; alog("C13 diag start (c13f: no refresh, sink frozen after 3 s)"); }
+    long t = now - g_c13_t0;
+    if (g_logs && t - g_c13_last_dump >= 2000) {
+        g_c13_last_dump = t; c13_log_state(t);
+        typedef int (*Table)(void*, int, int*); int conn = -1;
+        if (g_iba_vcm && ((Table)iba_a(0x08ce160cUL))(iba_off(g_iba_vcm, 0x7f8), 1, &conn)) alog_val("C13 route table conn", conn);
+    }
+    static const long when[5] = {6000, 30000, 60000, 90000, 150000};
+    if (g_logs && g_c13_slog < 5 && t >= when[g_c13_slog]) c13_slog(t);
 }
 /* One step of the native flow (HMI thread only). */
 static void iba_do(bmw::PluginApp* app, int stopping) {
@@ -881,6 +948,7 @@ static void auto_tick(bmw::PluginApp* app) {
     }
     menu_hold(mono_ms());
     geometry_hold(app);
+    c13_diag(mono_ms());
     pthread_mutex_lock(g_auto_mtx);
     g_auto_need_tick = !g_auto_abort && g_auto_player.active();
     pthread_mutex_unlock(g_auto_mtx);

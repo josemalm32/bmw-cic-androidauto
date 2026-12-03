@@ -64,6 +64,32 @@ static int dsp_reboot(void)
     return rc == EOK ? 0 : 3;
 }
 
+/* read()/write() on QNX may transfer fewer bytes than asked (seen on EFS_RO
+   at boot, issue #32): loop until done. Returns bytes done, or -1 on error. */
+static long read_full(int fd, void *buf, long n)
+{
+    long done = 0; int r;
+    while (done < n) {
+        r = read(fd, (char *)buf + done, n - done);
+        if (r < 0) { if (errno == EINTR) continue; return -1; }
+        if (r == 0) break;
+        done += r;
+    }
+    return done;
+}
+
+static long write_full(int fd, const void *buf, long n)
+{
+    long done = 0; int r;
+    while (done < n) {
+        r = write(fd, (const char *)buf + done, n - done);
+        if (r < 0) { if (errno == EINTR) continue; return -1; }
+        if (r == 0) break;
+        done += r;
+    }
+    return done;
+}
+
 /* 0 if identical */
 static int same(const char *a, const char *b)
 {
@@ -71,7 +97,7 @@ static int same(const char *a, const char *b)
     int fa = open(a, O_RDONLY), fb = open(b, O_RDONLY), na, nb, r = 1;
     if (fa >= 0 && fb >= 0) {
         for (;;) {
-            na = read(fa, x, sizeof x); nb = read(fb, y, sizeof y);
+            na = read_full(fa, x, sizeof x); nb = read_full(fb, y, sizeof y);
             if (na != nb || na < 0) break;
             if (na == 0) { r = 0; break; }
             if (memcmp(x, y, na)) break;
@@ -93,7 +119,11 @@ static int patch(const char *out)
     n = lseek(fd, 0, SEEK_END); lseek(fd, 0, SEEK_SET);
     if (n != IMG_SIZE) { printf("PATCH unknown DSP image size %ld (want %ld)\n", n, IMG_SIZE); close(fd); return 1; }
     img = malloc(n);
-    if (!img || read(fd, img, n) != n) { printf("PATCH read failed\n"); close(fd); free(img); return 1; }
+    if (!img) { printf("PATCH malloc %ld failed\n", n); close(fd); return 1; }
+    {
+        long got = read_full(fd, img, n);
+        if (got != n) { printf("PATCH read failed got=%ld want=%ld err=%d\n", got, n, errno); close(fd); free(img); return 1; }
+    }
     close(fd);
     for (i = 0; i < NPATCH; i++) {
         unsigned w = be32(img + kPatch[i].off);
@@ -106,7 +136,7 @@ static int patch(const char *out)
     (void)tmp;
     unlink(out);
     fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0 || write(fd, img, n) != n) { printf("PATCH write %s failed err=%d\n", out, errno); if (fd >= 0) close(fd); unlink(out); free(img); return 1; }
+    if (fd < 0 || write_full(fd, img, n) != n) { printf("PATCH write %s failed err=%d\n", out, errno); if (fd >= 0) close(fd); unlink(out); free(img); return 1; }
     fsync(fd); close(fd); free(img);
     printf("PATCH_OK %s\n", out);
     return 0;

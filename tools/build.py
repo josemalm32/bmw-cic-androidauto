@@ -47,12 +47,23 @@ class Tool:
         self.env = os.environ.copy()
         self.env.update(QNX_HOST=str(self.host), QNX_TARGET=str(self.target))
         self.env['PATH'] = str(self.bin) + os.pathsep + self.env['PATH']
+        self.warn = {'own': 0, 'mbedtls': 0}
 
-    def run(self, tool, args):
+    def _diag(self, stderr, quiet):
+        """Report diagnostics of a successful run (they used to be dropped)."""
+        lines = [l for l in stderr.splitlines()
+                 if '__movstrSI12_i4' not in l]   # note about QNX's own libc.so.2, not our code
+        n = sum('warning' in l for l in lines)
+        self.warn['mbedtls' if quiet else 'own'] += n
+        if lines and not quiet:
+            print('\n'.join(lines))
+
+    def run(self, tool, args, quiet=False):
         cmd = [str(self.bin / exe(tool))] + [str(a) for a in args]
         for _ in range(10):  # the old cygwin toolchain fails transiently on fork
             r = subprocess.run(cmd, env=self.env, capture_output=True, text=True)
             if r.returncode == 0:
+                self._diag(r.stderr, quiet)
                 return r.stdout + r.stderr
             if not any(k in r.stderr for k in ('fork', 'heap allocated', 'died')):
                 break
@@ -118,13 +129,15 @@ def build_libcicaa(t, b, mbedtls):
             if f.name not in ('net_sockets.c', 'timing.c')]
     srcs += [SRC / 'libcicaa' / (n + '.c') for n in ('aa_core', 'aa_usb_qnx', 'cicaa', 'aa_video', 'aa_video_native')]
     objs = []
+    cfg = (SRC / 'libcicaa/cicaa_config.h').stat().st_mtime   # mbed TLS objects depend on it
     for f in srcs:
         o = obj / (f.stem + '.o')
-        if not o.exists() or o.stat().st_mtime < f.stat().st_mtime or f in patched.values() or f.parent.name == 'libcicaa':
-            t.run('ntosh-gcc-3.3.5', flags + ['-c', f, '-o', o])
+        own = f.parent.name == 'libcicaa'
+        if not o.exists() or o.stat().st_mtime < max(f.stat().st_mtime, cfg) or f in patched.values() or own:
+            t.run('ntosh-gcc-3.3.5', flags + ['-c', f, '-o', o], quiet=not own)
         objs.append(o)
     lib = b / 'libcicaa.so'
-    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-shared', '-Wl,-z,defs', '-Wl,-soname,libcicaa.so', '-o', lib] + objs + ['-lusbdi', '-lc'])
+    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-shared', '-Wl,-z,defs', '-Wl,-soname,libcicaa.so', '-o', lib] + objs + ['-lusbdi', '-lasound', '-lc'])
     t.run('ntosh-strip', ['--strip-unneeded', lib])
     return lib
 
@@ -191,11 +204,43 @@ def build_dspload(t, b):
     return out
 
 
+def build_aapsplash(t, b):
+    """Installer progress screen; links against the car's libgf.so.1 (stub here)."""
+    stubs = b / 'stubs'
+    stubs.mkdir(exist_ok=True)
+    gf = stub_lib(t, stubs, 'libgf.so.1', {
+        'gf_dev_attach', 'gf_display_attach', 'gf_surface_attach_by_sid', 'gf_surface_get_info',
+        'gf_surface_free', 'gf_context_create', 'gf_context_set_surface', 'gf_context_set_fgcolor',
+        'gf_draw_begin', 'gf_draw_end', 'gf_draw_rect', 'gf_draw_flush'})
+    lmgr = stub_lib(t, stubs, 'libproject_qnxapp_collect_srvlayermanager_client.so', {
+        'lmgrComponentConnect', 'lmgrComponentDisconnect', 'lmgrRegisterDisplayable',
+        'lmgrUnregisterDisplayable', 'lmgrGetVfb', 'lmgrUpdateVfb', 'lmgrShowDisplayables'})
+    o = b / 'aapsplash.o'
+    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=gnu99', '-D_QNX_SOURCE', '-Os', '-Wall',
+                              '-c', SRC / 'aapsplash/aapsplash.c', '-o', o])
+    out = b / 'aapsplash'
+    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', o, lmgr, gf, '-o', out])
+    t.run('ntosh-strip', [out])
+    return out
+
+
+def check_utf8(path):
+    """UI texts are UTF-8 bytes in string literals: refuse a BOM or another encoding."""
+    data = path.read_bytes()
+    if data.startswith(b'\xef\xbb\xbf'):
+        raise SystemExit(f'{path}: has a UTF-8 BOM; save it as UTF-8 without BOM')
+    try:
+        data.decode('utf-8')
+    except UnicodeDecodeError as e:
+        raise SystemExit(f'{path}: not valid UTF-8 ({e}); save it as UTF-8 without BOM')
+
+
 def build_plugin(t, b):
+    check_utf8(SRC / 'plugin/aap_i18n.h')
     stubs = b / 'stubs'
     stubs.mkdir(exist_ok=True)
     o = b / 'AAPlugin.o'
-    t.run('ntosh-g++-3.3.5', ['-m4', '-ml', '-fPIC', '-Os', '-fno-exceptions', '-fno-rtti', '-fcheck-new',
+    t.run('ntosh-g++-3.3.5', ['-m4', '-ml', '-fPIC', '-Os', '-Wall', '-fno-exceptions', '-fno-rtti', '-fcheck-new',
                               '-I' + str(SRC / 'plugin'), '-I' + str(SRC / 'common'),
                               '-c', SRC / 'plugin/AAPlugin.cpp', '-o', o])
     libs = []
@@ -231,8 +276,10 @@ def main():
         'libcicaa.so': build_libcicaa(t, b, mbedtls),
         'cicaalive': build_cicaalive(t, b),
         'dspload': build_dspload(t, b),
+        'aapsplash': build_aapsplash(t, b),
         'AAPlugin.so': build_plugin(t, b),
     }
+    print(f"Warnings: {t.warn['own']} in our code, {t.warn['mbedtls']} in mbed TLS (not shown)")
     usb = out / 'usb'
     if usb.exists():
         shutil.rmtree(usb)

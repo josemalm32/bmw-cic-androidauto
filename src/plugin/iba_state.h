@@ -37,6 +37,16 @@ struct IbaState {
   if(sent[IBA_START]&&result[IBA_STOP]!=1)return 0;
   *this=IbaState();ready=1;return 1;
  }
+ /* Issue 31: another client (reverse camera) took sink 1 mid-teardown, so the CIC
+  * rejects our stop/disconnect: nothing of ours is left there, count it as done. */
+ int settle_taken(IbaOp op) {
+  if(!stopping||(op!=IBA_STOP&&op!=IBA_DISCONNECT)||!sent[op]||result[op]!=-1)return 0;
+  result[op]=1;return 1;
+ }
+ int skip(IbaOp op,long now) {
+  if(!issue(op,0,now))return 0;
+  result[op]=1;return 1;
+ }
  int pending() const {
   for(int i=1;i<9;++i) if(sent[i]&&!result[i])return 1;
   return 0;

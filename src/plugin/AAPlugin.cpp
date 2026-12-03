@@ -618,18 +618,24 @@ static int iba_apply_geometry(bmw::PluginApp*) {
     }
     return 1;
 }
-static int iba_route_ours(bmw::PluginApp* app) {
+/* 1 = route ours, 0 = not readable yet, -1 = taken by another client (reverse camera...). */
+static int iba_route_state(bmw::PluginApp* app) {
     typedef int (*Valid)(void*); typedef int (*Get)(void*, int*); typedef int (*Table)(void*, int, int*);
     void* src = iba_off(g_iba_sink, 0xc80); void* table = iba_off(g_iba_vcm, 0x7f8);
     if (!((Valid)iba_a(0x08d1ae64UL))(src) || !((Valid)iba_a(0x08d1ae64UL))(table)) { iba_ui(app, "Waiting for video route"); return 0; }
     int current = -1, connection = -1;
     if (!((Get)iba_a(0x08ce4890UL))(src, &current) || !((Table)iba_a(0x08ce160cUL))(table, 1, &connection)) return 0;
     int own_table_lag = connection == 0 && g_iba.result[IBA_CONNECT] == 1;
-    if ((current != 0 && current != 8) || (connection != 8 && !own_table_lag)) { iba_ui(app, "Video route changed by another client"); return 0; }
+    if ((current != 0 && current != 8) || (connection != 8 && !own_table_lag)) { iba_ui(app, "Video route changed by another client"); return -1; }
     return 1;
 }
+static int iba_route_ours(bmw::PluginApp* app) { return iba_route_state(app) == 1; }
+/* Set during a teardown once another client owns sink 1: our stop/disconnect are
+   moot and the saved source must NOT be written back over theirs. */
+static int g_iba_route_lost = 0;
 static int iba_restore_sink(bmw::PluginApp* app) {
     if (!g_iba_source_changed) return 1;
+    if (g_iba_route_lost) { g_iba_source_changed = 0; alog("sink owned by another client -> no restore"); return 1; }
     if (g_iba_restore_failed) { iba_ui(app, "Video restore failed; restart the CIC"); return 0; }
     typedef int (*SetSource)(void*, int, unsigned char);
     typedef int (*Rect)(void*, short, short, short, short);
@@ -780,6 +786,11 @@ static void iba_do(bmw::PluginApp* app, int stopping) {
     g_iba.expire(mono_ms());
     if (stopping) g_iba.stopping = 1;
     IbaOp op = g_iba.next();
+    if (g_iba.stopping && op == IBA_FAILED && iba_route_state(app) == -1 &&
+        (g_iba.settle_taken(IBA_STOP) | g_iba.settle_taken(IBA_DISCONNECT))) {
+        g_iba_route_lost = 1; alog("route taken by another client -> close counted as done");
+        op = g_iba.next();
+    }
     if (g_iba.stopping && (op == IBA_DISCONNECT || op == IBA_RELEASE || op == IBA_DONE) && !iba_restore_sink(app)) return;
     if (op >= IBA_WAIT) return;
     if (op == IBA_AUDIO) {
@@ -814,7 +825,8 @@ static void iba_do(bmw::PluginApp* app, int stopping) {
         return;
     }
     if (g_iba.stopping && !live_reap()) return;
-    if (op == IBA_STOP && !iba_route_ours(app)) return;
+    int route = op == IBA_STOP ? iba_route_state(app) : 1;
+    if (route == 0) return;
     if (op == IBA_STOP && g_iba_layer) {
         if (!iba_before("hide layer26")) return;
         menu_restore();
@@ -822,6 +834,11 @@ static void iba_do(bmw::PluginApp* app, int stopping) {
         unsigned long* vt = *(unsigned long**)g_iba_mgr;
         typedef void (*SetAlpha)(void*, unsigned, unsigned);
         ((SetAlpha)vt[14])(g_iba_mgr, 26, g_iba_alpha);
+    }
+    if (route == -1) {   /* issue 31: the sink is no longer ours; nothing to stop there */
+        g_iba_route_lost = 1;
+        if (g_iba.skip(op, mono_ms())) alog("route taken by another client -> skip stop video");
+        return;
     }
     if (op == IBA_START && (!iba_idle_sink() || !iba_snapshot_rect())) return;
     if (!iba_before(kIbaNames[op])) return;
@@ -847,7 +864,7 @@ static void iba_do(bmw::PluginApp* app, int stopping) {
 static void iba_restart() {
     if (g_dsp_pid || g_iba_layer || g_iba_source_changed || g_iba_restore_failed || g_iba_suspended) return;
     if (!g_iba.restart()) return;
-    g_iba_restore_sent = 0; g_iba_previous_source = 0; g_dsp_attempted = 0;
+    g_iba_restore_sent = 0; g_iba_previous_source = 0; g_dsp_attempted = 0; g_iba_route_lost = 0;
 }
 
 /* HmiMain services are per thread: every native step is queued to the HMI ProcUnit

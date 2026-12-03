@@ -74,6 +74,8 @@ inst "$PAY/libcicaa.so" "$DIR/libcicaa.so" 644 || { flush; exit 82; }
 prog "30 INSTALLING CICAALIVE"
 inst "$PAY/cicaalive" "$DIR/cicaalive" 755 || { flush; exit 82; }
 inst "$PAY/dspload" "$DIR/dspload" 755 || { flush; exit 82; }
+# CarPlay receiver (GPL, optional in the payload): Connect CarPlay button.
+if [ -f "$PAY/cic_carplay" ]; then inst "$PAY/cic_carplay" "$DIR/cic_carplay" 755 || { flush; exit 82; }; fi
 if [ -f "$USB/AAHU.CRT" ] && [ -f "$USB/AAHU.KEY" ]; then
  inst "$USB/AAHU.CRT" "$DIR/hu.crt" 600 || { flush; exit 82; }
  inst "$USB/AAHU.KEY" "$DIR/hu.key" 600 || { flush; exit 82; }

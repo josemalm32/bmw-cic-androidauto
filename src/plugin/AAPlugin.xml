@@ -11,6 +11,8 @@
       <raAction id="211" />
       <raAction id="204" />
       <raAction id="191" />
+      <raAction id="193" />
+      <raAction id="195" />
     </actions>
     <models>
       <raDataModel id="182" />
@@ -21,6 +23,8 @@
       <raDataModel id="243" />
       <raDataModel id="244" />
       <raDataModel id="245" />
+      <raDataModel id="246" />
+      <raDataModel id="247" />
       <raDataRequestModel id="230" modelType="vehicle.location" />
       <raDataRequestModel id="231" modelType="mmi.language" />
     </models>
@@ -33,6 +37,8 @@
           <button id="16" action="189" text="Switch Audio" model="243" />
           <button id="14" action="204" text="Logging" model="244" />
           <button id="17" action="191" text="Autoconnect" model="245" />
+          <button id="18" action="193" text="Connect CarPlay" model="246" />
+          <button id="19" action="195" text="Disconnect CarPlay" model="247" />
           <label id="13" text="Screen: " model="186" />
         </components>
       </hmiState>

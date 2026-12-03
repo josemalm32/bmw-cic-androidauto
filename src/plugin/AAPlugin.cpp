@@ -93,6 +93,8 @@ void* dlsym(void*, const char*);
 int spawnl(int, const char*, const char*, ...);
 int waitpid(int, int*, int);
 int kill(int, int);
+int mkfifo(const char*, int);
+int munmap(void*, unsigned int);
 int shm_open(const char*, int, ...);
 void* mmap(void*, unsigned int, int, int, int, long);
 int* __get_errno_ptr(void);
@@ -118,10 +120,10 @@ typedef char delegate_must_be_two_words[sizeof(Handler) == 8 ? 1 : -1];
 enum {
     ACTION_BACK_MAIN = 3,          /* hmiAction -> page 10 */
     ACTION_CONNECT = 181, ACTION_ZOOM = 185, ACTION_LOGS = 204, ACTION_DISCONNECT = 187,
-    ACTION_AUDIO = 189, ACTION_AUTO = 191,
+    ACTION_AUDIO = 189, ACTION_AUTO = 191, ACTION_CP_CONNECT = 193, ACTION_CP_DISCONNECT = 195,
     MODEL_STATUS = 182,            /* connection status text (kept, no label on the page) */
     MODEL_SCREEN = 186,
-    MODEL_BTN_FIRST = 240,         /* 240..245: button labels, same order as kBtnText */            /* "Screen: <mode>[ | Logs ON]" line */
+    MODEL_BTN_FIRST = 240,         /* 240..247: button labels, same order as kBtnText */            /* "Screen: <mode>[ | Logs ON]" line */
     PAGE_MAIN = 10, PAGE_MAIN_FIRST = 11,
     AA_SCREEN = 210, AA_KEYS = 211,
     EVENT_OPEN_AA = 202, EVENT_MAIN = 206
@@ -255,6 +257,7 @@ static volatile int g_live_disp = 0;      /* AA video on screen */
 static volatile int g_live_user = 0;      /* user wants AA on screen */
 static volatile int g_focus_left = 0;     /* AA display was left by a focus loss (MENU, PDC...) */
 static volatile int g_carplay_mode;
+static volatile int g_cp_pid = 0;          /* cic_carplay receiver started by Connect CarPlay */
 static long g_live_disp_ms = 0;
 
 /* ---------------- iDrive -> Android keycodes ---------------- */
@@ -1190,8 +1193,10 @@ static int live_video_ready() {
     if (g_ring[0] != 0x4c495631u) return 0;
     return g_ring[7] > 0;
 }
+static volatile unsigned* g_cp_ring;
+static void carplay_ring_drop() { if (g_cp_ring) { munmap((void*)g_cp_ring, 4096); g_cp_ring = 0; } }
 static int carplay_video_ready() {
-    static volatile unsigned* ring;
+    volatile unsigned*& ring = g_cp_ring;   /* a new receiver creates a new /cicaa_carplay */
     if (!ring) {
         int fd = shm_open("/cicaa_carplay", 0);
         if (fd < 0) return 0;
@@ -1210,6 +1215,15 @@ static void* carplay_poll_thread(void*) {
         return 0;
     }
     while (file_exists(AAP_CARPLAY_INPUT)) {
+        if (g_cp_pid) {             /* receiver gone (phone unplugged, error): end CarPlay */
+            int st = 0;
+            if (waitpid(g_cp_pid, &st, WNOHANG) != 0) {
+                alog_val("cic_carplay exit status", st);
+                g_cp_pid = 0; unlink(AAP_CARPLAY_INPUT);
+                ui(g_app, MODEL_STATUS, "CarPlay ended");
+                break;
+            }
+        }
         const int want = g_live_user && carplay_video_ready();
         if (want != requested) {
             requested = want;
@@ -1218,6 +1232,15 @@ static void* carplay_poll_thread(void*) {
         sleep(1);
     }
     if (requested) auto_request(4);
+    if (g_cp_pid) {                 /* Disconnect CarPlay: SIGTERM sent; reap, force after 5 s */
+        int st = 0, i = 0;
+        while (waitpid(g_cp_pid, &st, WNOHANG) == 0 && ++i < 50) { struct timespec t = {0, 100000000L}; nanosleep(&t, 0); }
+        if (i >= 50) { kill(g_cp_pid, 9); waitpid(g_cp_pid, &st, 0); }
+        alog_val("cic_carplay exit status", st);
+        g_cp_pid = 0;
+    }
+    carplay_ring_drop();
+    alog("=== CarPlay session end ===");
     g_aa_polling = 0;
     return 0;
 }
@@ -1320,12 +1343,14 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
 static void status_line(bmw::PluginApp* app) {
     static const char* const kMode[MODE_COUNT] = {"Normal", "Centred", "Left", "Right", "Stretched", "Full screen"};
     g_iba_keep_audio = file_exists(AAP_AAUDIO_ON);
-    static const char* const kBtnText[] = {"Connect", "Disconnect", "Zoom Mode", "Switch Audio", "Logging", "Autoconnect"};
+    static const char* const kBtnText[] = {"Connect", "Disconnect", "Zoom Mode", "Switch Audio", "Logging", "Autoconnect",
+                                           "Connect CarPlay", "Disconnect CarPlay"};
     for (unsigned i = 0; i < sizeof kBtnText / sizeof kBtnText[0]; ++i) ui(app, MODEL_BTN_FIRST + i, kBtnText[i]);
     char b[128]; unsigned n = put_str(b, 0, tr("Screen: "));
     n = put_str(b, n, tr(kMode[screen_mode()]));
     n = put_str(b, n, tr(g_iba_keep_audio ? " | AA Audio" : " | BT Audio"));
     if (file_exists(AAP_AUTO_ON)) n = put_str(b, n, tr(" | Auto"));
+    if (g_cp_pid) n = put_str(b, n, " | CarPlay");
     if (g_logs) n = put_str(b, n, tr(" | Logs ON"));
     b[n] = 0;
     ui(app, MODEL_SCREEN, b);
@@ -1347,6 +1372,48 @@ static bool onDisconnect(void*, const bmw::Parcel&) {
 /* The Disconnect button (not Switch Audio, which also ends the session): no autoconnect
  * until Connect is pressed again. */
 static bool onDisconnectButton(void* obj, const bmw::Parcel& p) { g_user_off = 1; return onDisconnect(obj, p); }
+
+/* ---------------- CarPlay (cic_carplay receiver, GPL, separate process) ----------------
+ * Connect CarPlay starts the receiver with the key FIFO (its existence = CarPlay mode),
+ * then the normal Connect path shows its video through cicaalive "carplay". The phone
+ * is asked for the area the current Zoom Mode crops (geom: sw x sh, 720x360 normally),
+ * so all screen modes work as with Android Auto. Logs: logs/carplay.log while Logging is on. */
+static bool onCarPlayConnect(void* obj, const bmw::Parcel& p) {
+    bmw::PluginApp* app = static_cast<bmw::PluginApp*>(obj);
+    if (g_aa_polling && !g_carplay_mode) { ui(app, MODEL_STATUS, "Disconnect Android Auto first"); return true; }
+    if (!g_cp_pid) {
+        if (!file_exists(AAP_CARPLAY)) { ui(app, MODEL_STATUS, "cic_carplay missing (install)"); return true; }
+        if (auto_busy_control() || g_iba.owns_resources() || g_iba_layer || g_iba_source_changed) {
+            ui(app, MODEL_STATUS, "Closing previous video, wait a few seconds");
+            return true;
+        }
+        short g[8]; geom_load(g);
+        char size[24]; unsigned n = put_int(size, 0, g[2]); size[n++] = 'x'; n = put_int(size, n, g[3]); size[n] = 0;
+        if (g_logs) { mkdir(AAP_LOGDIR, 0755); alog("=== CarPlay session ==="); alog(size); }
+        mkdir(AAP_CARPLAY_DIR, 0700);
+        unlink(AAP_CARPLAY_INPUT);
+        if (mkfifo(AAP_CARPLAY_INPUT, 0600) != 0) { ui(app, MODEL_STATUS, "Error starting CarPlay"); return true; }
+        g_cp_pid = spawnl(P_NOWAIT, AAP_CARPLAY, AAP_CARPLAY, "--log", g_logs ? AAP_LOGDIR "/carplay.log" : "",
+                          "--size", size, "--state", AAP_CARPLAY_DIR, "--input", AAP_CARPLAY_INPUT, (char*)0);
+        alog_val("cic_carplay pid", g_cp_pid);
+        if (g_cp_pid <= 0) { g_cp_pid = 0; unlink(AAP_CARPLAY_INPUT); ui(app, MODEL_STATUS, "Error starting CarPlay"); return true; }
+        status_line(app);
+    }
+    onConnect(obj, p);
+    if (g_carplay_mode) ui(app, MODEL_STATUS, "Connect the iPhone via USB...");
+    return true;
+}
+/* Disconnect CarPlay: stop the receiver; the CarPlay poll thread stops the display. */
+static bool onCarPlayDisconnect(void* obj, const bmw::Parcel&) {
+    bmw::PluginApp* app = static_cast<bmw::PluginApp*>(obj);
+    g_user_off = 1;
+    if (g_cp_pid) { kill(g_cp_pid, 15 /* SIGTERM */); alog("Disconnect CarPlay pressed"); }
+    unlink(AAP_CARPLAY_INPUT);
+    g_live_user = 0;
+    ui(app, MODEL_STATUS, "CarPlay disconnected");
+    status_line(app);
+    return true;
+}
 /* Switch Audio: BT Audio <-> AA Audio (aaaudio.on). The media channel is only announced
  * at service discovery, so a running session is ended (like Disconnect); the next
  * Connect uses the new mode. */
@@ -1624,6 +1691,8 @@ extern "C" void* aap_create(bmw::IDispatcher& dispatcher, const char* name,
     add(app, ACTION_AUDIO, &onSwitchAudio);
     add(app, ACTION_LOGS, &onLogs);
     add(app, ACTION_AUTO, &onAuto);
+    add(app, ACTION_CP_CONNECT, &onCarPlayConnect);
+    add(app, ACTION_CP_DISCONNECT, &onCarPlayDisconnect);
     KeyHandler keys = {app, &onKeys}, focus = {app, &onFocus}, page = {app, &onPageFocus};
     app->addHandlerWithMap(AA_KEYS, keys);
     app->addHandlerWithMap(AA_SCREEN, 1, focus);
@@ -1647,6 +1716,7 @@ extern "C" void* aap_create(bmw::IDispatcher& dispatcher, const char* name,
 extern "C" void aap_destroy(void* app) {
     if (!app) return;
     keys_restore();
+    if (g_cp_pid) { kill(g_cp_pid, 15); unlink(AAP_CARPLAY_INPUT); }   /* no receiver left without its plugin */
     if (g_aux_tid_ok) { g_aux_stop = 1; pthread_join(g_aux_tid, 0); g_aux_tid_ok = 0; }   /* no plugin code may run after unload */
     auto_runtime_shutdown();
     if (g_iba_target_live && pthread_self() == g_iba_tid) {

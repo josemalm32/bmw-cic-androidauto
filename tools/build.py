@@ -258,7 +258,8 @@ def build_plugin(t, b):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', default=str(ROOT / 'out'))
-    ap.add_argument('--carplay-deps', type=Path, help='build only the experimental CarPlay receiver using this dependency folder')
+    ap.add_argument('--carplay-deps', type=Path, help='also build the CarPlay receiver (cic_carplay) into the payload, using this dependency folder')
+    ap.add_argument('--carplay-only', action='store_true', help='with --carplay-deps: build only cic_carplay')
     args = ap.parse_args()
     out = Path(args.out)
     b = out / 'build'
@@ -267,9 +268,12 @@ def main():
     if not (mbedtls / 'library/ssl_tls.c').exists():
         raise SystemExit(f'mbed TLS 3.6.7 not found at {mbedtls} (set MBEDTLS_DIR)')
     t = Tool()
+    carplay = None
     if args.carplay_deps is not None:
-        print(build_carplay(t, b, mbedtls, args.carplay_deps.resolve()))
-        return
+        carplay = build_carplay(t, b, mbedtls, args.carplay_deps.resolve())
+        print(carplay)
+        if args.carplay_only:
+            return
     ver = version()
     print('AAPlugin', ver)
     files = {
@@ -279,6 +283,8 @@ def main():
         'aapsplash': build_aapsplash(t, b),
         'AAPlugin.so': build_plugin(t, b),
     }
+    if carplay:
+        files['cic_carplay'] = carplay
     print(f"Warnings: {t.warn['own']} in our code, {t.warn['mbedtls']} in mbed TLS (not shown)")
     usb = out / 'usb'
     if usb.exists():
@@ -301,6 +307,14 @@ def main():
         shutil.copyfile(crt[0], usb / 'AAHU.CRT')
         shutil.copyfile(key[0], usb / 'AAHU.KEY')
         print(f'  certs: {crt[0].name} + {key[0].name} -> AAHU.CRT/AAHU.KEY')
+    # Optional CarPlay MFi identity: certs/*.p7b + certs/*.pk8 (private) -> MFI.P7B/MFI.PK8.
+    p7b = sorted((ROOT / 'certs').glob('*.[pP]7[bB]'))
+    pk8 = sorted((ROOT / 'certs').glob('*.[pP][kK]8'))
+    if carplay and p7b and pk8:
+        shutil.copyfile(p7b[0], usb / 'MFI.P7B')
+        shutil.copyfile(pk8[0], usb / 'MFI.PK8')
+        have_certs = True
+        print(f'  mfi: {p7b[0].name} + {pk8[0].name} -> MFI.P7B/MFI.PK8')
     print(f'USB stick content ready in {usb}')
     # Release zip: extract to the root of the stick. Includes the license texts
     # (libcicaa.so contains mbed TLS, Apache-2.0).
@@ -312,6 +326,8 @@ def main():
         z.write(ROOT / 'LICENSE.md', 'AAPLUGIN-LICENSE.md')
         z.write(ROOT / 'NOTICE.md', 'AAPLUGIN-NOTICE.md')
         z.write(mbedtls / 'LICENSE', 'MBEDTLS-LICENSE.txt')
+        if carplay:   # cic_carplay is GPL-3.0-only
+            z.write(SRC / 'carplay/LICENSE-GPL-3.0.txt', 'CIC_CARPLAY-LICENSE-GPL-3.0.txt')
         z.writestr('AAPLUGIN-INSTALL.txt',
                    f'AAPlugin {ver} - Android Auto for BMW CIC HIGH (CIC C1A, HmiMain 9283417A)\r\n'
                    'Extract everything to the root of a FAT32 USB stick, add your AA head-unit\r\n'

@@ -220,7 +220,7 @@ static int usage(void)
 {
     fprintf(stderr, "usage: nbt_carplay [--stop-after usb|iap2|net|airplay|video [--seconds N]] [--pcap FILE] "
                     "[--dump FILE] [--audio-dump DIR] [--no-audio] [--no-mic] [--fps N] [--knob-invert] "
-                    "[--mfi-cert PATH [--mfi-key PATH]] [--state DIR] [--fifo PATH|none] [--input PATH]\n");
+                    "[--mfi-cert PATH [--mfi-key PATH]] [--size WxH] [--log FILE] [--state DIR] [--fifo PATH|none] [--input PATH]\n");
     fprintf(stderr, "       cic_carplay --probe-usb\n");
     return 2;
 }
@@ -279,6 +279,23 @@ int main(int argc, char** argv)
             ++i;
         } else if (!strcmp(a, "--mfi-cert") && v) {
             mfi_cert = v;
+            ++i;
+        } else if (!strcmp(a, "--size") && v) {
+            /* "WxH": the area the phone draws, the plugin's crop of the screen geometry */
+            int w = 0, h = 0;
+            if (sscanf(v, "%dx%d", &w, &h) != 2 || w < 320 || w > 1920 || h < 240 || h > 1080)
+                return usage();
+            g_opt.width = w;
+            g_opt.height = h;
+            g_opt.width_mm = w * 152 / 800;   /* same pixel density as the 800x480 bench profile */
+            g_opt.height_mm = h * 91 / 480;
+            ++i;
+        } else if (!strcmp(a, "--log") && v) {
+            /* log file: appended, stderr too; "" = no log (the plugin's Logging button) */
+            if (!*v ? !freopen("/dev/null", "w", stdout) : !freopen(v, "a", stdout))
+                return 1;
+            setvbuf(stdout, 0, _IOLBF, 0);
+            dup2(fileno(stdout), 2);
             ++i;
         } else if (!strcmp(a, "--mfi-key") && v) {
             mfi_key = v;

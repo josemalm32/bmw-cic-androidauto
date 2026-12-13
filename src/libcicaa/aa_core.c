@@ -302,6 +302,31 @@ static int gps_off(void)
     while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
     return (p[0] == 'o' || p[0] == 'O') && (p[1] == 'f' || p[1] == 'F');
 }
+/* daynight.txt: "day" / "night" / "car" = announce NIGHT_DATA(10) and send the state the
+ * plugin reports (CICAA_IN_NIGHT); "aa" or no file = do not announce it, the phone follows
+ * its own setting. Read at each connection. Until the plugin reports, "night" starts
+ * dark and the others start light. */
+static int g_night_on;            /* sensor 10 announced in this session */
+static int g_night_val;           /* last state: 1 night, 0 day */
+static int daynight_mode(void)    /* 0 aa, 1 day, 2 night, 3 car */
+{
+    char b[16]; const char *p = b;
+    if (!read_small(AAP_DAYNIGHT_TXT, b, sizeof b)) return 0;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    if (p[0] == 'd' || p[0] == 'D') return 1;
+    if (p[0] == 'n' || p[0] == 'N') return 2;
+    if (p[0] == 'c' || p[0] == 'C') return 3;
+    return 0;
+}
+static void send_night(aa_t *a)
+{
+    pb_t ev, s;
+    memset(&ev, 0, sizeof ev); memset(&s, 0, sizeof s);
+    pb_u(&s, 1, g_night_val ? 1 : 0);  /* NightModeData{1 is_night} */
+    pb_msg(&ev, 10, &s);               /* SensorBatch field 10 */
+    send_msg(a, CH_SENSOR, 0, SENSOR_EVENT, ev.b, ev.n);
+    a->lg("AA tx sensor night=%d", g_night_val);
+}
 /* driver.txt: "right" for right-hand drive; anything else (or no file) = left. */
 static int driver_right(void)
 {
@@ -315,16 +340,19 @@ static int send_sd_response(aa_t *a)
     pb_t sd, ch, sub, cfg, item;
     unsigned mw, mh, dpi; int vfile, rhd = driver_right();
     g_gps_off = gps_off();
+    { int m = daynight_mode(); g_night_on = m != 0; if (g_night_on) g_night_val = m == 2; }
     memset(&sd, 0, sizeof sd);
-    /* channel 2: sensor DRIVING_STATUS(13). NIGHT_DATA(10) is no longer announced: 1.0
-       always reported "day", which overrides the phone's automatic day/night. Without the
-       sensor the phone follows its own setting (automatic = by sunset). */
+    /* channel 2: sensor DRIVING_STATUS(13). NIGHT_DATA(10) only when daynight.txt asks for
+       it (Day/Night button: Always day / Always night / Car automatic). In "AA automatic"
+       it is not announced and the phone follows its own setting (by sunset); 1.0 always
+       announced it with a fixed "day", which overrode that. */
     memset(&ch, 0, sizeof ch); memset(&sub, 0, sizeof sub);
     memset(&item, 0, sizeof item); pb_u(&item, 1, 13); pb_msg(&sub, 1, &item);
     /* LOCATION(1): the CIC's own position (dead reckoning with wheel/gyro sensors, so it
        stays good in tunnels, car parks and street canyons) is forwarded from the plugin,
        see input_drain(). The phone uses it for navigation instead of its own GPS. */
     if (!g_gps_off) { memset(&item, 0, sizeof item); pb_u(&item, 1, 1); pb_msg(&sub, 1, &item); }
+    if (g_night_on) { memset(&item, 0, sizeof item); pb_u(&item, 1, 10); pb_msg(&sub, 1, &item); }
     pb_u(&ch, 1, CH_SENSOR); pb_msg(&ch, 2, &sub); pb_msg(&sd, 1, &ch);
     /* channel 3: video H.264 800x480, 30 fps (v19). Default: UI area 720x360 in the
        top-left corner (see aap_paths.h). video.txt overrides margins/dpi; then the UI is
@@ -379,6 +407,7 @@ static void send_sensor_events(aa_t *a)
     pb_msg(&ev, 13, &s);
     send_msg(a, CH_SENSOR, 0, SENSOR_EVENT, ev.b, ev.n);
     a->lg("AA tx sensor event (driving=parked)");
+    if (g_night_on) send_night(a);
 }
 
 static int on_video(aa_t *a, int id, const unsigned char *p, size_t n)
@@ -445,6 +474,14 @@ static void input_drain(aa_t *a)
             memset(&ev, 0, sizeof ev); pb_u(&ev, 1, 1);
             send_msg(a, CH_CONTROL, 0, M_SHUTDOWN_REQ, ev.b, ev.n);
             a->lg("V58 disconnect: SHUTDOWN_REQUEST sent");
+            continue;
+        }
+        if (kind == CICAA_IN_NIGHT) {
+            /* Day/Night from the plugin (fixed mode or the car's light sensor). */
+            int v = code ? 1 : 0;
+            if (!g_night_on || v == g_night_val) { g_night_val = v; continue; }
+            g_night_val = v;
+            if (a->vframes) send_night(a);   /* else sent with the sensor events at channel open */
             continue;
         }
         if (kind == CICAA_IN_LOCATION) {

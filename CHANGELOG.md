@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### New features
+
+- **Day/Night button** showing its own state (`Day/Night: <mode>`, translated),
+  saved in `daynight.txt`. Cycles AA automatic (default, phone decides, no
+  sensor announced) → Always day → Always night → Car automatic. Every mode but
+  AA automatic announces the NIGHT_DATA sensor (10). Car automatic reads the HMI
+  `CPxyVehicle::CDayNight_ChangeOver` property (HmiMain 9283417A E9x, E60 LCI and F30 Rev 76617; other
+  builds show `(n/a)` and stay day). Entering or leaving AA automatic ends the
+  running session (the sensor list is only sent at service discovery).
+  Untested in the car; value mapping 1 day / 2 night unverified.
+
 ## 1.1.2 (2026-11-26)
 
 Based on PR #23 (@dertechnikfrea) with review fixes. Not yet car-tested as a

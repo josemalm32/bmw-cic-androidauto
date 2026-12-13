@@ -11,6 +11,7 @@
       <raAction id="211" />
       <raAction id="204" />
       <raAction id="191" />
+      <raAction id="205" />
     </actions>
     <models>
       <raDataModel id="182" />
@@ -21,6 +22,7 @@
       <raDataModel id="243" />
       <raDataModel id="244" />
       <raDataModel id="245" />
+      <raDataModel id="246" />
       <raDataRequestModel id="230" modelType="vehicle.location" />
       <raDataRequestModel id="231" modelType="mmi.language" />
     </models>
@@ -33,7 +35,10 @@
           <button id="16" action="189" text="Switch Audio" model="243" />
           <button id="14" action="204" text="Logging" model="244" />
           <button id="17" action="191" text="Autoconnect" model="245" />
+          <button id="18" action="205" text="Day/Night" model="246" />
           <label id="13" text="Screen: " model="186" />
+          <button id="17" action="205" text="Day/Night" />
+          <label id="18" text="Day/Night: " model="188" />
         </components>
       </hmiState>
       <terminalUI id="210" action="211" text="Auto">

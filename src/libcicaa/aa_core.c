@@ -147,6 +147,7 @@ static int send_msg(aa_t *a, int ch, int ctrl, int msgid, const unsigned char *b
 }
 
 #include "aa_audio.h"
+#include "aa_nav.h"
 
 /* Read one complete message, decrypting per frame. 1 ok, 0 timeout, <0 err */
 static int read_msg(aa_t *a, int timeout_ms)
@@ -349,6 +350,7 @@ static int send_sd_response(aa_t *a)
     /* v57b: no touchscreen_config -> AA uses rotary (non-touch) UI. */
     pb_u(&ch, 1, CH_INPUT); pb_msg(&ch, 4, &sub); pb_msg(&sd, 1, &ch);
     audio_discovery(&sd);
+    nav_discovery(&sd);
     pb_str(&sd, 2, "CIC");            /* head_unit_name */
     pb_str(&sd, 3, "BMW CIC");        /* car_model */
     pb_str(&sd, 4, "2010");           /* car_year */
@@ -365,7 +367,7 @@ static int send_sd_response(aa_t *a)
     if (send_msg(a, CH_CONTROL, 0, M_SD_RESP, sd.b, sd.n)) {
         a->lg("AA SERVICE_DISCOVERY_RESPONSE send failed");return -1;
     }
-    a->lg("AA tx SERVICE_DISCOVERY_RESPONSE %u bytes (input/sensor/video + %s%sspeech/system + mic descriptor; capture unavailable)", (unsigned)sd.n, g_usb_media ? (g_aac ? "AAC-LC media(v56)/" : "PCM media/") : "", "PCM ");
+    a->lg("AA tx SERVICE_DISCOVERY_RESPONSE %u bytes (input/sensor/video + %s%sspeech/system + mic descriptor + nav status ENUM; capture unavailable)", (unsigned)sd.n, g_usb_media ? (g_aac ? "AAC-LC media(v56)/" : "PCM media/") : "", "PCM ");
     a->lg("AA video margins %u x %u (UI %u x %u), dpi %u, driver %s, %s", mw, mh, 800 - mw, 480 - mh, dpi, rhd ? "right" : "left", vfile ? (g_video_topleft ? "video.txt (top-left)" : "video.txt (centred)") : "built-in (top-left)");
     a->lg("V17 BT1 media %s", g_usb_media ? "over USB ch4 -> DSP (default v54)" : "NOT announced (BT Audio mode): phone uses Bluetooth A2DP");
     return 0;
@@ -516,6 +518,7 @@ static int dispatch(aa_t *a, int *stage, char *summary, size_t sn)
         send_msg(a, ch, 1, M_CH_OPEN_RESP, r.b, r.n);
         a->lg("AA channel %d opened", ch);
         if (ch == CH_SENSOR) send_sensor_events(a);
+        if (ch == CH_NAV) nav_opened(a);
         return 0;
     }
     if (ch == CH_CONTROL) {
@@ -558,6 +561,7 @@ static int dispatch(aa_t *a, int *stage, char *summary, size_t sn)
     }
     if (ch >= 4 && ch <= 6) return audio_dispatch(a,ch,id,b,n);
     if (ch == 7) return microphone_dispatch(a,id,b,n);
+    if (ch == CH_NAV) return nav_dispatch(a, id, b, n);
     if (ch == CH_SENSOR && id == SENSOR_START_REQ) {
         pb_u(&r, 1, 0);
         send_msg(a, CH_SENSOR, 0, SENSOR_START_RESP, r.b, r.n);
@@ -633,6 +637,7 @@ int aa_session(aa_transport_t *t, const aa_pki_t *pki, aa_log_fn lg, aa_status_f
 
     memset(a, 0, sizeof *a);
     audio_reset();
+    nav_reset();
     a->t = t; a->lg = lg; a->vfd = -1; a->cfd = -1;
     mbedtls_entropy_init(&ent); mbedtls_ctr_drbg_init(&rng);
     mbedtls_x509_crt_init(&crt); mbedtls_pk_init(&key);

@@ -16,7 +16,8 @@ own video DSP (TI DM642) for decoding, the car's audio path and the iDrive contr
 | iDrive: rotary, push, 4 directions, back | ✅ |
 | Leave / return to AA (MENU, Back, AA exit icon) | ✅ |
 | Phone calls | via the car's Bluetooth (HFP), as usual |
-| Microphone / Assistant / voice search | ❌ not implemented |
+| Microphone / Assistant / voice search | ✅ in 1.1.2 (FACBMIC, channel 7, audio connection 0x31). Car-tested on E9x C16A. Not car-tested on F01 yet. Default BT Audio is the tested mic mode; Google Assistant with AA Audio is untested |
+| HUD / cluster guidance arrows | ❌ not implemented. Navigation Status events are logged; HUD drawing waits for a native F01 capture |
 | Full screen 1280x480 | ❌ DSP limit (see [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md)) |
 
 Known issues: occasional short audio cuts or video freezes when the DSP is at 100%
@@ -24,20 +25,75 @@ Known issues: occasional short audio cuts or video freezes when the DSP is at 10
 
 ## Compatibility
 
-* **Only CIC HIGH with CIC software version C1A or C16A.** The plugin calls internal HmiMain
-  functions at fixed addresses; before using them it compares their code against
-  signatures. Known HmiMain builds (`src/plugin/iba_profiles.h`):
+* **Only CIC HIGH with CIC software version C1A or C16A.** A 2011 F01 with Navigation
+  Professional (SA609) is CIC High, not NBT. NBT replaced CIC on the F01 from 7/12.
+  BimmerCode on that car must show **HU_CIC**. If it shows **HU_NBT**, stop.
+  The plugin calls internal HmiMain functions at fixed addresses; before using them
+  it compares their code against signatures. Known HmiMain builds
+  (`src/plugin/iba_profiles.h`):
   * 9283417A, tested on an E9x (the addresses in the source are for this build);
   * `CIC_L6_1107_Release B1107-501-1121A Build 11`, tested on an E60 LCI;
   * `CIC_L6_1103_Release B1103-500-1048A Build 43` (CIC software C16A, E9x LCI): tested
     in the car with the release 1.0 binary patched to these addresses; the skip-key
-    addresses and the profile built from source are not tested yet.
+    addresses and the profile built from source are not tested yet;
+  * `B1107-501-1123B` Build 14 Rev 58870 (F10, 2011-06-06);
+  * `B1107-501-1123Q` Build 41 Rev 71363 (F10). Car-tested on an F10. Code matches
+    F30 `1123S`; the data shift is `+0x7bc`, so the F30 profile does not match;
+  * `B1107-501-1123S` Build 46 Rev 76617 (F30, latest CIC L6 1107).
 
-  If your HmiMain is another build, the plugin touches nothing and shows
+  A 2011 F01 can be running `1123B`, `1123L` Build 43 Rev 66473, `1123Q`, or `1123S`,
+  depending on the last CIC update. `1123L` Build 43 has no dump and no profile.
+  Do not reuse a Japan E92 `1123L` Build 32 result: that binary matched E9x
+  `9283417A`, and it is a different build. If your HmiMain is another build, the
+  plugin still shows the menu when it loaded, then touches nothing and shows
   "HmiMain distinto: no compatible"; see [Other HmiMain builds](#other-hmimain-builds).
 * DSP image `dvd_dm642.bin` of 2363004 bytes (the one shipped with that firmware).
   The installer checks the exact bytes before patching.
 * NBT / EVO / CIC MID are not supported.
+
+## F01 CIC navi
+
+The USB install can succeed while **Multimedia** has no **Android Auto** entry.
+That means HmiMain never loaded `AAPlugin.so`. A wrong HmiMain still shows the
+menu, then reports a different HmiMain.
+
+1. Confirm the head unit is CIC High / SA609. Glovebox USB is the map and script
+   port. Center-console USB is optional and is not that port.
+2. Use a FAT32 stick under the 500 mA glovebox limit. Start the car, wait until
+   the CIC has fully started, then plug the stick into the glovebox. On F-series
+   a stick already inserted at boot is not run. The older "restart with the stick
+   inserted" text is the E-series path.
+3. If the install finished and the menu entry is still missing, back up HU_CIC
+   coding, then set `HU_CIC` → HMI 3000 → `REMOTE_HMI` = `aktiv` (`0x01`) with
+   BimmerCode expert mode or E-Sys over an **ENET** cable. Values are
+   `nicht_aktiv` `0x00`, `aktiv` `0x01`, `restricted` `0x02`. Reboot the CIC so
+   HmiMain rescans `Plugins/AAP`. F-series coding does not use the E-series
+   K+DCAN path. BimmerCode’s public F01 preset list does not expose `REMOTE_HMI`.
+   `A4A`, `TERMINAL_UI`, `6NR`, and FSC `0x9C` are not required for this plugin.
+   The USB installer does not write coding.
+4. Read `AAINSTALL.TXT` and `AASETTINGS.TXT` on the stick. The settings report
+   lists each install value and who can change it. On the computer:
+   `python tools/check_install_settings.py` with the stick path. The USB
+   installer can copy plugin files and the certificate. `REMOTE_HMI` is changed
+   by NCS Expert on E-series, or by E-Sys / BimmerCode expert on F-series.
+5. After the menu appears, Connect the phone on the same glovebox USB. If the
+   status is a different HmiMain, dump flash read-only and add a profile with
+   `tools/hmi_profile.py` before changing video, microphone, or HUD code.
+   `1123L` Build 43 needs that dump. The F01 screen is 1280x480, the same size
+   as F10/F30; use **Full screen 8:3** only if the default E-series geometry is
+   wrong.
+6. Microphone check, after Connect works: confirm native BMW voice control and a
+   Bluetooth call first. Leave `MIC_OVER_MOST` at the factory value. Enable logs,
+   press the steering-wheel voice button, start a Maps route, and collect
+   `AALOGS`. A pass is `keys voice button hook 1`, `speech: request 0x31`,
+   non-zero `MICDBG` peaks, channel 7 acks, and audible navigation voice.
+   Do not change `SVS` as the first step. The 1.1.3 `FABNavi` / `0x58` speech
+   path is not used here.
+7. HUD arrows are not drawn yet. With logs on and a phone route running,
+   `cicaa.log` should show `AA nav` status, turn, and distance lines. HUD
+   drawing waits until a native F01 guidance session has been captured.
+   Native BMW HUD guidance and Check Control must keep working with Android
+   Auto disconnected.
 
 ## Using it in the car
 
@@ -68,11 +124,15 @@ those addresses are added.
 3. Add **your own Android Auto head-unit certificate** (PEM) to the stick root as
    `AAHU.CRT` and `AAHU.KEY`. **It is not part of this project**; without it the
    phone rejects the connection.
-4. With the car on, plug in the stick and **restart the CIC**. The CIC only runs
-   `copie_scr.sh` while booting; a stick inserted later is ignored.
+4. On F01, F10, and F30 CIC, start the car, wait until the CIC has fully started,
+   then plug the stick into the **glovebox** USB. The CIC runs `copie_scr.sh` when
+   the stick is inserted after it has started; a stick already in at boot is
+   ignored. The older E-series path is to insert the stick and restart the CIC.
 5. The installer copies only what changed and **reboots the CIC by itself** only if
-   it installed something. It leaves `AAINSTALL.TXT` on the stick.
-6. Remove the stick (the car has a single USB port, needed for the phone).
+   it installed something. It leaves `AAINSTALL.TXT` and `AASETTINGS.TXT` on the stick.
+   `python tools/check_install_settings.py` reads those reports and says who can
+   change each setting.
+6. Remove the stick. The phone later uses the same glovebox USB port.
 
 What gets installed:
 
@@ -175,6 +235,8 @@ patches/                      our patch to mbed TLS (applied to a copy at build 
 third_party/mbedtls           mbed TLS 3.6.7 (git submodule)
 tools/encdec_sh.py            copie_scr.sh encoding expected by the CIC
 tools/hmi_profile.py          finds the plugin's addresses in another HmiMain build
+tools/check_install_settings.py  checks stick settings and who can change them
+installer/check_settings.plain.sh  read-only CIC settings check, run by the installer
 docs/ARQUITECTURA.md          how it works inside (Spanish)
 ```
 

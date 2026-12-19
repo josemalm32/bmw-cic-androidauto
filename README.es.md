@@ -17,7 +17,8 @@ el mando iDrive.
 | iDrive: ruleta, pulsar, 4 direcciones, atrás | ✅ |
 | Salir / volver a AA (MENU, Volver, icono de salida de AA) | ✅ |
 | Llamadas | por Bluetooth del coche (HFP), como siempre |
-| Micrófono / Asistente / búsqueda por voz | ❌ no implementado |
+| Micrófono / Asistente / búsqueda por voz | ✅ en 1.1.2 (FACBMIC, canal 7, conexión de audio 0x31). Probado en un E9x C16A. Aún no probado en un F01. El modo de micrófono probado es BT Audio; el Asistente de Google con AA Audio no está probado |
+| Flechas de guiado en HUD / cuadro | ❌ no implementado. Se registran los eventos de Navigation Status; el dibujo en el HUD espera una captura nativa del F01 |
 | Pantalla completa 1280x480 | ❌ límite del DSP (ver [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md)) |
 
 Problemas conocidos: algún corte o congelación breve de imagen cuando el DSP va al
@@ -25,21 +26,83 @@ Problemas conocidos: algún corte o congelación breve de imagen cuando el DSP v
 
 ## Compatibilidad
 
-* **Solo CIC HIGH con software del CIC versión C1A o C16A.** El plugin llama a funciones
-  internas de HmiMain por dirección fija; antes de usarlas compara su código con
-  firmas. Versiones de HmiMain conocidas (`src/plugin/iba_profiles.h`):
+* **Solo CIC HIGH con software del CIC versión C1A o C16A.** Un F01 de 2011 con
+  Navegación Professional (SA609) es CIC High, no NBT. En el F01 el NBT sustituyó
+  al CIC a partir de 7/12. BimmerCode en ese coche debe mostrar **HU_CIC**. Si
+  muestra **HU_NBT**, para.
+  El plugin llama a funciones internas de HmiMain por dirección fija; antes de
+  usarlas compara su código con firmas. Versiones de HmiMain conocidas
+  (`src/plugin/iba_profiles.h`):
   * 9283417A, probada en un E9x (las direcciones del código son de esta versión);
   * `CIC_L6_1107_Release B1107-501-1121A Build 11`, probada en un E60 LCI;
   * `CIC_L6_1103_Release B1103-500-1048A Build 43` (software del CIC C16A, E9x LCI):
     probada en el coche con el binario de la versión 1.0 parcheado con estas
     direcciones; las direcciones de las teclas skip y el perfil compilado desde el
-    código fuente aún no están probados.
+    código fuente aún no están probados;
+  * `B1107-501-1123B` Build 14 Rev 58870 (F10, 2011-06-06);
+  * `B1107-501-1123Q` Build 41 Rev 71363 (F10). Probada en un F10. El código
+    coincide con el F30 `1123S`; el desplazamiento de datos es `+0x7bc`, así que
+    el perfil del F30 no coincide;
+  * `B1107-501-1123S` Build 46 Rev 76617 (F30, último CIC L6 1107).
 
-  Si tu HmiMain es otra versión, el plugin no toca nada y muestra
+  Un F01 de 2011 puede llevar `1123B`, `1123L` Build 43 Rev 66473, `1123Q` o
+  `1123S`, según la última actualización del CIC. `1123L` Build 43 no tiene
+  volcado ni perfil. No reutilices el resultado de un E92 japonés `1123L`
+  Build 32: ese binario coincidió con el E9x `9283417A`, y es otro número de
+  build. Si tu HmiMain es otra versión, el menú aparece igual cuando el plugin
+  se cargó; después el plugin no toca nada y muestra
   "HmiMain distinto: no compatible"; ver [Otras versiones de HmiMain](#otras-versiones-de-hmimain).
 * Imagen DSP `dvd_dm642.bin` de 2363004 bytes (la que acompaña ese firmware). El
   instalador comprueba los bytes exactos antes de parchear.
 * NBT / EVO / CIC MID no están soportados.
+
+## F01 CIC navi
+
+La instalación por USB puede terminar bien y **Multimedia** no mostrar
+**Android Auto**. Eso significa que HmiMain no cargó `AAPlugin.so`. Un HmiMain
+distinto sí muestra el menú y después informa de un HmiMain distinto.
+
+1. Confirma que la unidad es CIC High / SA609. El USB de la guantera es el
+   puerto de mapas y del script. El USB de la consola central es opcional y no
+   es ese puerto.
+2. Usa un pendrive FAT32 por debajo del límite de 500 mA de la guantera. Arranca
+   el coche, espera a que el CIC haya terminado de arrancar y entonces mete el
+   pendrive en la guantera. En la serie F un pendrive ya puesto al arrancar no
+   se ejecuta. El texto antiguo de reiniciar con el pendrive metido es el camino
+   de la serie E.
+3. Si la instalación terminó y la entrada del menú sigue sin aparecer, haz copia
+   de la codificación de HU_CIC y pon `HU_CIC` → HMI 3000 → `REMOTE_HMI` =
+   `aktiv` (`0x01`) con el modo experto de BimmerCode o con E-Sys por cable
+   **ENET**. Los valores son `nicht_aktiv` `0x00`, `aktiv` `0x01`, `restricted`
+   `0x02`. Reinicia el CIC para que HmiMain vuelva a leer `Plugins/AAP`. La
+   codificación de la serie F no usa el camino K+DCAN de la serie E. La lista
+   pública de presets F01 de BimmerCode no muestra `REMOTE_HMI`. `A4A`,
+   `TERMINAL_UI`, `6NR` y el FSC `0x9C` no hacen falta para este plugin. El
+   instalador USB no escribe codificación.
+4. Lee `AAINSTALL.TXT` y `AASETTINGS.TXT` en el pendrive. El informe de ajustes
+   dice cada valor de instalación y quién puede cambiarlo. En el ordenador:
+   `python tools/check_install_settings.py` con la ruta del pendrive. El
+   instalador USB puede copiar los ficheros del plugin y el certificado.
+   `REMOTE_HMI` lo cambia NCS Expert en la serie E, o E-Sys / BimmerCode
+   experto en la serie F.
+5. Cuando aparezca el menú, conecta el móvil en el mismo USB de la guantera. Si
+   el estado dice que el HmiMain es distinto, vuelca la flash en solo lectura y
+   añade un perfil con `tools/hmi_profile.py` antes de cambiar vídeo, micrófono
+   o HUD. `1123L` Build 43 necesita ese volcado. La pantalla del F01 es
+   1280x480, el mismo tamaño que F10/F30; usa **Full screen 8:3** solo si la
+   geometría por defecto de la serie E queda mal.
+6. Comprobación del micrófono, cuando Connect funcione: confirma primero el
+   control por voz BMW y una llamada Bluetooth. Deja `MIC_OVER_MOST` en el valor
+   de fábrica. Activa los logs, pulsa el botón de voz del volante, inicia una
+   ruta de Maps y recoge `AALOGS`. Una prueba correcta es
+   `keys voice button hook 1`, `speech: request 0x31`, picos `MICDBG` que no
+   sean cero, acks del canal 7 y voz de navegación audible. No cambies `SVS`
+   como primer paso. Aquí no se usa el camino de voz `FABNavi` / `0x58` de 1.1.3.
+7. Las flechas del HUD aún no se dibujan. Con los logs activos y una ruta del
+   móvil en marcha, `cicaa.log` debe mostrar líneas `AA nav` de estado, giro y
+   distancia. El dibujo en el HUD espera a capturar una sesión de guiado nativo
+   del F01. El guiado BMW del HUD y Check Control deben seguir funcionando con
+   Android Auto desconectado.
 
 ## Uso en el coche
 
@@ -70,11 +133,16 @@ en otros perfiles los textos quedan en inglés hasta añadirlas.
 3. Añade a la raíz del pendrive **tu certificado de head unit de Android Auto**
    en PEM, con estos nombres: `AAHU.CRT` y `AAHU.KEY`. **No se incluye en este
    proyecto**; sin él el móvil rechaza la conexión.
-4. Con el coche encendido, mete el pendrive y **reinicia el CIC** (el CIC solo
-   ejecuta `copie_scr.sh` al arrancar; si metes el pendrive más tarde, no hace nada).
+4. En un CIC F01, F10 o F30, arranca el coche, espera a que el CIC haya
+   terminado de arrancar y entonces mete el pendrive en el USB de la
+   **guantera**. El CIC ejecuta `copie_scr.sh` cuando el pendrive se mete
+   después de arrancar; un pendrive ya puesto al arrancar se ignora. El camino
+   antiguo de la serie E es meter el pendrive y reiniciar el CIC.
 5. El instalador copia solo lo que haya cambiado y **reinicia el CIC solo** si ha
-   instalado algo. Al terminar deja `AAINSTALL.TXT` en el pendrive.
-6. Quita el pendrive (el coche tiene un solo USB: hace falta para el móvil).
+   instalado algo. Al terminar deja `AAINSTALL.TXT` y `AASETTINGS.TXT` en el
+   pendrive. `python tools/check_install_settings.py` lee esos informes y dice
+   quién puede cambiar cada ajuste.
+6. Quita el pendrive. El móvil usa después el mismo USB de la guantera.
 
 Qué instala:
 
@@ -177,6 +245,8 @@ patches/                    nuestro parche a mbed TLS (se aplica a una copia al 
 third_party/mbedtls         mbed TLS 3.6.7 (submódulo git)
 tools/encdec_sh.py          codificación de copie_scr.sh que espera el CIC
 tools/hmi_profile.py        busca las direcciones del plugin en otra versión de HmiMain
+tools/check_install_settings.py  comprueba los ajustes del pendrive y quién puede cambiarlos
+installer/check_settings.plain.sh  comprobación de solo lectura que ejecuta el instalador
 docs/ARQUITECTURA.md        cómo funciona por dentro
 ```
 

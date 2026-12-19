@@ -144,6 +144,7 @@ rm -f /tmp/aap_dsp.bin
 # HmiMain is not a file on the CIC (it lives in the second boot image), so the raw flash
 # is copied (read only): tools/hmi_profile.py --extract fs0.img HmiMain
 # hmi_profile.txt (written by the plugin) says which profile matched at its last run.
+# The full read-only load report is written after the plugin install.
 [ -f "$DIR/hmi_profile.txt" ] && { read HP < "$DIR/hmi_profile.txt"; echo "HMI_PROFILE $HP"; }
 # Slow (minutes): only when the stick asks for it with an AAP/dumpflash file.
 if [ -f "$PAY/dumpflash" ]; then
@@ -199,6 +200,54 @@ for ALT in /mnt/hbuser/*/ro/Plugins; do
  for S in xml manifest; do inst "$PAY/AAPlugin.$S" "$ALT/AAP/AAPlugin.$S" 644; done
  ls -l "$ALT/AAP"
 done
+# Read-only plugin-load report. Does not write coding, flash, or CIC files.
+echo "LOAD_REPORT"
+echo "PLUGIN_FLASH $TARGET"
+if [ -d "$TARGET" ]; then ls -l "$TARGET"; else echo "PLUGIN_FLASH_MISSING"; fi
+ALTN=0
+for ALT in /mnt/hbuser/*/ro/Plugins/AAP; do
+ [ -d "$ALT" ] || continue
+ ALTN=1
+ echo "PLUGIN_ALT $ALT"
+ ls -l "$ALT"
+done
+[ "$ALTN" = 0 ] && echo "PLUGIN_ALT_NONE"
+if [ -f "$DIR/hmi_profile.txt" ]; then
+ read HP < "$DIR/hmi_profile.txt"
+ echo "HMI_PROFILE $HP"
+else
+ echo "HMI_PROFILE_MISSING"
+fi
+CT=
+[ -x /opt/bin/codingtool ] && CT=/opt/bin/codingtool
+[ -z "$CT" ] && [ -x /mnt/EFS_RO/opt/bin/codingtool ] && CT=/mnt/EFS_RO/opt/bin/codingtool
+if [ -n "$CT" ] && "$CT" get gHMI fREMOTE_HMI; then
+ echo "REMOTE_HMI_QUERIED $CT"
+else
+ echo "REMOTE_HMI_TOOL_MISSING"
+fi
+if pidin arg > /tmp/aap_pidin.txt 2>/dev/null; then
+ :
+else
+ pidin > /tmp/aap_pidin.txt 2>/dev/null || : > /tmp/aap_pidin.txt
+fi
+HMIF=0
+while read HLINE; do
+ case "$HLINE" in
+  *HmiMain*|*hmimain*) echo "HMI_CMDLINE $HLINE"; HMIF=1;;
+ esac
+done < /tmp/aap_pidin.txt
+rm -f /tmp/aap_pidin.txt
+[ "$HMIF" = 0 ] && echo "HMI_CMDLINE_UNAVAILABLE"
+# Read-only settings check: values, and who can change each one.
+# The installer itself does not write coding.
+prog "90 CHECKING SETTINGS"
+if [ -f "$PAY/check_settings.sh" ]; then
+ ksh "$PAY/check_settings.sh" "$USB" > "$USB/AASETTINGS.TXT" 2>&1 || echo "SETTINGS_CHECK_FAILED"
+ cat "$USB/AASETTINGS.TXT"
+else
+ echo "SETTINGS_CHECK_MISSING"
+fi
 ls -l "$TARGET" "$DIR"
 flush
 if [ "$CHANGED" = 1 ]; then

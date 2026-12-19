@@ -249,6 +249,7 @@ def main():
         print(f'  {name:14s} {path.stat().st_size:8d} bytes')
     for name in ('AAPlugin.xml', 'AAPlugin.manifest'):
         shutil.copyfile(SRC / 'plugin' / name, pay / name)
+    shutil.copyfile(ROOT / 'installer/check_settings.plain.sh', pay / 'check_settings.sh')
     script = (ROOT / 'installer/copie_scr.plain.sh').read_text().replace('@VERSION@', ver)
     script = script.replace('\r\n', '\n').encode()
     (usb / 'copie_scr.sh').write_bytes(transform(script))
@@ -272,9 +273,23 @@ def main():
         z.write(ROOT / 'NOTICE.md', 'AAPLUGIN-NOTICE.md')
         z.write(mbedtls / 'LICENSE', 'MBEDTLS-LICENSE.txt')
         z.writestr('AAPLUGIN-INSTALL.txt',
-                   f'AAPlugin {ver} - Android Auto for BMW CIC HIGH (CIC C1A, HmiMain 9283417A)\r\n'
-                   'Extract everything to the root of a FAT32 USB stick, add your AA head-unit\r\n'
-                   'certificate as AAHU.CRT + AAHU.KEY (PEM), plug it in and restart the CIC.\r\n'
+                   f'AAPlugin {ver} - Android Auto for BMW CIC HIGH\r\n'
+                   'A 2011 F01 with Navigation Professional is CIC High SA609, not NBT.\r\n'
+                   'Extract everything to the root of a FAT32 USB stick and add your AA\r\n'
+                   'head-unit certificate as AAHU.CRT + AAHU.KEY (PEM).\r\n'
+                   'F-series: start the car, wait until the CIC has fully started, then\r\n'
+                   'plug the stick into the glovebox USB. E-series may still restart the\r\n'
+                   'CIC with the stick inserted.\r\n'
+                   'If Multimedia has no Android Auto entry, code HU_CIC REMOTE_HMI=aktiv\r\n'
+                   'over ENET (BimmerCode expert or E-Sys), then reboot the CIC.\r\n'
+                   'The installer does not write coding. Reports: AAINSTALL.TXT and\r\n'
+                   'AASETTINGS.TXT. Read them with:\r\n'
+                   'python tools/check_install_settings.py <stick>\r\n'
+                   'Known HmiMain builds include 9283417A, E60 1121A, E9x C16A 1048A,\r\n'
+                   'F10 1123B, F10 1123Q Rev 71363, and F30 1123S. 1123L Build 43 has\r\n'
+                   'no profile yet.\r\n'
+                   'Microphone support is in 1.1.2 and is not yet car-tested on F01.\r\n'
+                   'HUD guidance is not implemented yet.\r\n'
                    'Details: https://github.com/josemalm32/bmw-cic-androidauto\r\n')
     print(f'Release zip: {rel}')
     if have_certs:

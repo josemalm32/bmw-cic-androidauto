@@ -162,6 +162,9 @@ static void paint(int w, int h, int pct, int err, const char *msg) {
     strncpy(m, msg, sizeof m - 1); m[sizeof m - 1] = 0;
     while (text_w(m, 3) > w - 20 && strlen(m) > 1) m[strlen(m) - 1] = 0;
     text((w - text_w(m, 3)) / 2, by + bh + 24, m, 3, C_FG);
+    const char *by_line = "Powered by: scrypt_tokens, Wozzify, jmalm and open source community";
+    int sc = text_w(by_line, 2) > w - 20 ? 1 : 2;
+    text((w - text_w(by_line, sc)) / 2, h - 14 - 7 * sc, by_line, sc, C_DIM);
 }
 
 static void paint_all(int w, int h, int pct, int err, const char *msg) {

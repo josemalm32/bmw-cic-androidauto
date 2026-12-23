@@ -31,9 +31,9 @@ if ! type rmdir >/dev/null 2>&1; then
  }
 fi
 USB=/fs/usb0
-# Some units mount the stick elsewhere (/fs/usb1, /mnt/usb0, /fs/umass*): use the folder this
+# Some units mount the stick elsewhere (/fs/usb1, /mnt/usb0, /mnt/umass<id>t<part>): use the folder this
 # script was started from, else the first mount that holds the AAP payload.
-for C in "${0%/*}" /fs/usb0 /fs/usb1 /fs/usb2 /mnt/usb0 /mnt/usb1 /fs/umass0 /fs/umass1 /mnt/umass0 /mnt/umass1; do
+for C in "${0%/*}" /fs/usb0 /fs/usb1 /fs/usb2 /mnt/usb0 /mnt/usb1 /fs/umass0 /fs/umass1 /mnt/umass0 /mnt/umass1 /mnt/umass*; do
  [ -d "$C/AAP" ] && { USB=$C; break; }
 done
 PAY="$USB/AAP"

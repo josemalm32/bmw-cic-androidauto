@@ -71,6 +71,19 @@ int main(){
     k4[3]=72; calls=0; onLegacyAction(0,p4); assert(!calls);            /* skip event: not ours */
     k4[2]=1; k4[3]=10; calls=0; onLegacyAction(0,p4); assert(!calls);   /* 0x10a: out of range */
     bmw::Parcel f4={4,k4}; calls=0; onLegacyFocus(0,f4); assert(!calls); /* a 4-byte focus parcel is no key */
+    /* B1009 (1019C / 1023C Build 107, #159): [u16 action][u16 detents][u16 key][u8 released][u8 long] */
+    unsigned char k8[]={0,211,0,0,0,14,0,0}; bmw::Parcel p8={8,k8};
+    expected=14; calls=0; onLegacyAction(0,p8); assert(calls==1);
+    k8[3]=3; calls=0; onLegacyAction(0,p8); assert(calls==3); k8[3]=0;             /* 3 detents */
+    expected=13; k8[5]=13; calls=0; onLegacyAction(0,p8); assert(calls==1);
+    expected=9; k8[5]=9; g_keymap[9]=109; calls=0;
+    onLegacyAction(0,p8); assert(calls==1);                                            /* press */
+    k8[7]=255; onLegacyAction(0,p8); assert(calls==1); k8[7]=0;                        /* long notice */
+    k8[6]=255; onLegacyAction(0,p8); assert(calls==2);                                 /* release */
+    onLegacyAction(0,p8); assert(calls==2); k8[6]=0;                                   /* stray release */
+    k8[1]=112; calls=0; onLegacyAction(0,p8); assert(!calls); k8[1]=211;               /* other action */
+    k8[6]=7; onLegacyAction(0,p8); assert(!calls); k8[6]=0;                            /* bad flag */
+    k8[5]=72; onLegacyAction(0,p8); assert(!calls);                                    /* skip event */
     /* the CIC returns to the AA page with nothing on it: the plugin page, never AA by itself */
     g_live_disp=0; g_live_user=1; g_focus_left=0; proj=0; f[4]=255; g_boot_ready=1;       /* phone's Exit */
     g_main_pending=1; onLegacyFocus(0,focus); assert(!requested); g_main_pending=0;   /* plugin page still opening */

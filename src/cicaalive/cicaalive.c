@@ -73,9 +73,20 @@ static void lg(const char *f, ...)
     if (g_alog.on) alog_line(b, (unsigned)n);
     else { fwrite(b, 1, (size_t)n, g_log); fflush(g_log); }
 }
-static int stop_requested(void) { return access(AAP_STOP, F_OK) == 0; }
 static uint64_t now_us(void)
 { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec*1000000u + t.tv_nsec/1000u; }
+/* Main thread only. Each access() is a path lookup in procnto and the live loop asks every 2 ms:
+ * the file is looked at every 50 ms, a "no" holds in between. */
+#define STOP_LOOK_US 50000u
+static int stop_requested(void)
+{
+    static uint64_t no_at;
+    uint64_t now = now_us();
+    if (no_at && now - no_at < STOP_LOOK_US) return 0;
+    if (access(AAP_STOP, F_OK) == 0) { no_at = 0; return 1; }
+    no_at = now;
+    return 0;
+}
 
 /* ---------------- DSP side ---------------- */
 static struct {

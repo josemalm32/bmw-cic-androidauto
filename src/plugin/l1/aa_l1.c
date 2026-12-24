@@ -5,7 +5,7 @@
  *    the lmgrShowDisplayables hook, three 1280x480 UYVY surfaces on gf 6, zone 2 first), their bus addresses and
  *    stride into AAP_L1_SHM for cicaalive's config SEI, then the flip thread. Done once per process; the
  *    surfaces stay (the DSP may still write into them after a session).
- *  - flip thread (FIFO 30, 1 ms): cicaalive publishes its DSP status block (VRAM offset + session) in AAP_ST_SHM;
+ *  - flip thread (FIFO 30, polls as flip_pause_us says): cicaalive publishes its DSP status block (VRAM offset + session) in AAP_ST_SHM;
  *    each new picture (status seq / buf) -> l1_flip (registers, at a vsync); a new picture width -> l1_set_width
  *    (L1's window cut to it and centred); l1_timer every poll.
  *  - the plugin shows {29} and calls aal1_take / aal1_assert; menu, camera, end -> aal1_handback. The hook hands
@@ -148,6 +148,7 @@ static int st_read(uint32_t *off, uint32_t *session)
 typedef struct {
     uint32_t last, start, hist[102], maxgap, n, over45, over50, over60;
     uint32_t wait_sum, wait_max, ready_sum, ready_max, tagged, timeouts, missing;
+    uint32_t polls, cpu_us;               /* of this thread, in the window */
     int active;
 } flip_stats_t;
 
@@ -156,6 +157,32 @@ static uint32_t flip_clock(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint32_t)ts.tv_sec * 1000000u + (uint32_t)ts.tv_nsec / 1000u;
+}
+
+/* CPU time of the calling thread; 0 when the kernel does not tell. */
+static uint32_t flip_cpu(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0)
+        return 0;
+    return (uint32_t)ts.tv_sec * 1000000u + (uint32_t)ts.tv_nsec / 1000u;
+}
+
+/* Pause before the next look at the DSP's status block. Each look costs a wakeup above everything in HmiMain and
+ * reads over PCI. l1_flip returns right after a vsync, so nothing can be shown for the next 16 ms: the first
+ * look comes 10 ms later, still in time for the next vsync. A still picture is looked at less often, and
+ * without a session (AA closed) the thread nearly rests. */
+#define FLIP_LATE_US  1000u               /* the vsync was missed: flip again at once */
+#define FLIP_AFTER_US 10000u
+#define FLIP_POLL_US  2000u
+#define FLIP_STILL_US 5000u
+#define FLIP_NONE_US  50000u
+static unsigned flip_pause_us(int session, int late, uint32_t since_flip)
+{
+    if (!session) return FLIP_NONE_US;
+    if (late) return FLIP_LATE_US;
+    if (since_flip < 5000u) return FLIP_AFTER_US;
+    return since_flip < 200000u ? FLIP_POLL_US : FLIP_STILL_US;
 }
 
 static unsigned flip_pct(const flip_stats_t *s, unsigned pct)
@@ -187,13 +214,15 @@ static void flip_report(void)
     LOGI(TAG, "flip seq=%u ruf_us avg=%u max=%u timeouts=%u missing=%u ready_flip_us n=%u avg=%u max=%u",
          seq, s->wait_sum / s->n, s->wait_max, s->timeouts, s->missing, s->tagged,
          s->tagged ? s->ready_sum / s->tagged : 0u, s->ready_max);
+    LOGI(TAG, "PERF flip thread cpu %u us in 5 s, %u polls", s->cpu_us, s->polls);
 }
 
 static void flip_note(flip_stats_t *s, uint32_t now, uint32_t ready, unsigned wait, uint32_t seq)
 {
-    uint32_t gap = now - s->last, age = now - ready;
+    static uint32_t cpu0;
+    uint32_t gap = now - s->last, age = now - ready, cpu;
     s->last = now;
-    if (!s->active) { s->active = 1; s->start = now; return; }
+    if (!s->active) { s->active = 1; s->start = now; s->polls = 0; cpu0 = flip_cpu(); return; }
     ++s->n;
     ++s->hist[gap > 100000u ? 101 : (gap + 999u) / 1000u];
     if (gap > s->maxgap) s->maxgap = gap;
@@ -208,6 +237,9 @@ static void flip_note(flip_stats_t *s, uint32_t now, uint32_t ready, unsigned wa
         if (age > s->ready_max) s->ready_max = age;
     }
     if (now - s->start < 5000000u) return;
+    cpu = flip_cpu();
+    s->cpu_us = (uint32_t)((uint64_t)(cpu - cpu0) * 5000000u / (now - s->start));   /* the window ends with a picture */
+    cpu0 = cpu;
     if (aal1_logs && pthread_mutex_trylock(&report_lock) == 0) {
         report_stats = *s;
         report_seq = seq;
@@ -221,7 +253,9 @@ static void flip_note(flip_stats_t *s, uint32_t now, uint32_t ready, unsigned wa
 static void *flip_main(void *u)
 {
     volatile uint32_t *stv = 0;
-    uint32_t st_off = 0, session = 0, last_seq = 0, last_w = 0, t = 0;
+    uint32_t st_off = 0, session = 0, last_seq = 0, last_w = 0;
+    uint32_t last_flip = flip_clock(), last_st = last_flip - 1000000u;
+    int have = 0, retry = 0;
     unsigned long flips = 0, late = 0;
     flip_stats_t stats = {0};
     struct sched_param sp;
@@ -230,15 +264,22 @@ static void *flip_main(void *u)
     pthread_getschedparam(pthread_self(), &pol, &sp);
     sp.sched_priority = 30;           /* above HmiMain's own threads: flips are not late while it animates */
     LOGI(TAG, "flip thread priority 30: rc %d", pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp));
-    for (;; t++) {
-        uint32_t seq, buf, w, ready;
+    for (;;) {
+        uint32_t seq, buf, w, ready, now;
         int wait_us = -1;
         int rc;
-        usleep(1000);
-        if (!(t % 50u)) {             /* the status block of cicaalive's session */
+        usleep(flip_pause_us(have, retry, flip_clock() - last_flip));
+        retry = 0;
+        stats.polls++;
+        now = flip_clock();
+        if (!have || now - last_st >= 100000u) {   /* the status block of cicaalive's session */
             uint32_t o, s;
-            if (st_read(&o, &s) != 0)
+            last_st = now;
+            have = st_read(&o, &s) == 0;
+            if (!have) {                  /* AA closed: only the re-assert, if L1 is still ours */
+                l1_timer();
                 continue;
+            }
             if ((o != st_off || !stv) && g_bar2.valid && (uint64_t)o + 256u <= g_bar2.size) {
 #ifdef __QNXNTO__
                 void *p = mmap_device_memory(NULL, 4096, PROT_READ | PROT_NOCACHE, 0, g_bar2.cpu + (o & ~4095u));
@@ -277,8 +318,10 @@ static void *flip_main(void *u)
         if (rc == L1_FLIP_LATE) {
             ++stats.timeouts;
             late++;
+            retry = 1;
             continue;                 /* again at the next poll */
         }
+        last_flip = flip_clock();
         if (!rc && wait_us >= 0) {
             if (last_seq && seq - last_seq > 1u) stats.missing += seq - last_seq - 1u;
             flip_note(&stats, flip_clock(), ready, (unsigned)wait_us, seq);

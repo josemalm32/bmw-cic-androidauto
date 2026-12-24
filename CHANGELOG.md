@@ -12,6 +12,13 @@
 - The car's position is no longer written to the logs.
 - **`INSTALL:` line** at the end of `AAINSTALL.TXT`: `OK`, or the step that stopped it.
 
+### Performance
+
+- **Less host CPU spent on waiting**: the thread that shows the pictures rests after each one, looks less often at
+  a still picture and nearly stops once AA is closed (it kept polling until the CIC was switched off); `cicaalive`
+  asks procnto for its stop file and its parent every 50-100 ms instead of at every turn.
+- **`PERF` lines** (logs on) for `procnto`, the session thread, `io-usb`, the picture thread and `aadsp`.
+
 ### Fixes
 
 - **Menu entry on the 2009 CICs** (B1003-500-0947B, B0909-500-0920E): the installer

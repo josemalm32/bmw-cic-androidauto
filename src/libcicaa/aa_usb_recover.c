@@ -356,6 +356,25 @@ int aa_usb_power_log(aa_log_fn lg, const char *when, int only_change)
 
 /* ---------------- io-usb ---------------- */
 
+unsigned long long aa_iousb_cpu(int start)
+{
+    static int pid;
+    char path[40];
+    procfs_info in;
+    int fd, ok;
+    if (start)
+        pid = io_usb_pid();
+    if (pid <= 0)
+        return 0;
+    snprintf(path, sizeof(path), "/proc/%d/as", pid);
+    if ((fd = open(path, O_RDONLY)) < 0)
+        return 0;
+    memset(&in, 0, sizeof(in));
+    ok = devctl(fd, DCMD_PROC_INFO, &in, sizeof(in), NULL) == EOK;
+    close(fd);
+    return ok ? in.utime + in.stime : 0;
+}
+
 void aa_iousb_learn(void)
 {
     if (access(AAP_IOUSB_PATH, F_OK) != 0)
@@ -463,6 +482,7 @@ int aa_iousb_start(aa_log_fn lg)
 void aa_ehci_log(aa_log_fn lg, const char *when) { (void)lg; (void)when; }
 int aa_usb_power_log(aa_log_fn lg, const char *when, int only_change) { (void)lg; (void)when; (void)only_change; return 0; }
 void aa_iousb_learn(void) {}
+unsigned long long aa_iousb_cpu(int start) { (void)start; return 0; }
 int aa_iousb_stop(aa_log_fn lg) { lg("USBREC not the CIC: no io-usb"); return -1; }
 int aa_iousb_start(aa_log_fn lg) { (void)lg; return -1; }
 #endif

@@ -428,6 +428,11 @@ static int verify_any(void *p, mbedtls_x509_crt *crt, int depth, uint32_t *flags
     return 0;
 }
 
+#ifndef CICAA_HOST_TEST
+extern void cicaa_perf(int start);      /* cicaa.c: PERF line every 5 s, logs on */
+#else
+#define cicaa_perf(start) ((void)0)
+#endif
 extern int cicaa_entropy(void *d, unsigned char *o, size_t n, size_t *olen);
 
 /* ---------------- service discovery response ---------------- */
@@ -1188,12 +1193,14 @@ int aa_session(aa_transport_t *t, const aa_pki_t *pki, aa_log_fn lg, aa_status_f
     /* Bound input and ACK polling latency independently of incoming video. */
     g_proj = 1; g_proj_req = 0;
     vack_init(a);
+    cicaa_perf(1);
     for (i = 0; idle < 60000; ++i) {
         int r, wait_ms;
         if (av_failed()) { snprintf(summary,sn,"V13 video backend failure (see log)"); break; }
         unsigned long long tick = mono_us();
         input_drain(a);
         night_tick(a);
+        cicaa_perf(0);
         if (a->tx_failed) break;
         if (mono_us() - tick >= 150000ULL)
             lg("AA slow input/poll %lu ms", (unsigned long)((mono_us()-tick)/1000ULL));

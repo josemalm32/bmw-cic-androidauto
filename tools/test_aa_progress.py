@@ -41,6 +41,9 @@ int main() {
     g_lang = aap_lang_from_cic(18);
     assert(str_eq(tr("Connect"), "Połącz"));
     assert(str_eq(tr(startup_step("starting...",0,0,0)), "Uruchamianie AA 10%"));
+    g_lang = aap_lang_from_cic(14);
+    assert(str_eq(tr("Connect"), "Подключить"));
+    assert(str_eq(tr(startup_step("starting...",0,0,0)), "Запуск AA 10%"));
     g_lang = aap_lang_from_cic(15);
     assert(str_eq(tr("Connect"), "Connecter"));
     g_lang = aap_lang_from_cic(16);

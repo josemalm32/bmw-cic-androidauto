@@ -474,8 +474,19 @@ static void set_prio(int prio)
     pthread_getschedparam(pthread_self(), &pol, &sp);
     lg("writer priority %d (policy %d)%s", sp.sched_priority, pol, rc ? " (requested one refused)" : "");
 }
+/* CPU time of this process in us, 0 when the kernel does not tell */
+static unsigned cpu_us(void)
+{
+    struct timespec t;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t) != 0) return 0;
+    return (unsigned)t.tv_sec * 1000000u + (unsigned)t.tv_nsec / 1000u;
+}
 static void stat_line(unsigned span)
 {
+    static unsigned cpu0;
+    unsigned cpu = cpu_us();
+    lg("PERF aadsp cpu %u us in %u ms", cpu - cpu0, span);
+    cpu0 = cpu;
     lg("STAT %u ms: queue avg %u ms (min %u max %u, target %u, smoothed %d); underruns %lu silence %u ms; drift -%lu/+%lu; "
        "trims %lu; buffer waits %lu (longest %u ms); returned %u unknown %u; sys %u bytes; media_peak=%u",
        span, F.ln ? fr_ms((unsigned)(F.lsum / F.ln)) : 0, F.ln ? fr_ms(F.lmin) : 0, fr_ms(F.lmax), fr_ms(F.target),

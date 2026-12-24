@@ -25,6 +25,7 @@
 #include <sched.h>
 #include "aa_core.h"
 #include "aa_usb.h"
+#include "aa_usb_recover.h"
 #include "cic_entropy.h"
 #include "aap_paths.h"
 
@@ -53,6 +54,27 @@ static void lg(const char *fmt, ...)
     fd = open(AAP_LOGDIR "/cicaa.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) return;
     write(fd, line, strlen(line)); write(fd, "\n", 1); close(fd);
+}
+/* Session thread, from its main loop: every 5 s, only with logs on, its own CPU time (USB read, TLS, rings) and
+ * io-usb's. start = 1 at the beginning of a session. HmiMain's other threads are never asked. */
+void cicaa_perf(int start)
+{
+    static double last;
+    static unsigned long long self0, usb0;
+    unsigned long long self, usb;
+    struct timespec ts;
+    double now;
+    if (!g_logon) return;
+    now = now_s();
+    if (!start && now - last < 5.0) return;
+    self = clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0 ? ts.tv_sec * 1000000000ULL + ts.tv_nsec : 0;
+    usb = aa_iousb_cpu(start);
+    if (!start) {
+        double ns = (now - last) * 1e9;
+        lg("PERF session thread %.1f%% | io-usb %.1f%%", self > self0 ? (double)(self - self0) * 100.0 / ns : 0.0,
+           usb > usb0 && usb0 ? (double)(usb - usb0) * 100.0 / ns : 0.0);
+    }
+    last = now; self0 = self; usb0 = usb;
 }
 static void st(const char *s) { snprintf(g_status, sizeof g_status, "%s", s); lg("STATUS %s", s); }
 

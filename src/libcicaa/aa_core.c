@@ -231,6 +231,18 @@ static void rx_consume(aa_t *a, size_t k)
     if (!a->rxn) a->rxr = 0;
 }
 
+/* One line that tells damaged data, a lost or repeated record and our own mistake apart. */
+static void log_bad_record(aa_t *a, const char *path, int ch, int fl, size_t sz)
+{
+    const aa_tls_rx_bad *b = &aa_tls_rx_last;
+    a->lg("AA bad record %s: ch=%d fl=%02x frame=%u off=%u avail=%u hdr=%02x%02x%02x%02x%02x "
+          "iv=%02x%02x%02x%02x%02x%02x%02x%02x seq=%02x%02x%02x%02x%02x%02x%02x%02x retry=%d delta=%d zeros=%u@%u",
+          path, ch, fl, (unsigned)sz, b->off, b->avail, b->hdr[0], b->hdr[1], b->hdr[2], b->hdr[3], b->hdr[4],
+          b->iv[0], b->iv[1], b->iv[2], b->iv[3], b->iv[4], b->iv[5], b->iv[6], b->iv[7],
+          b->seq[0], b->seq[1], b->seq[2], b->seq[3], b->seq[4], b->seq[5], b->seq[6], b->seq[7],
+          b->retried, b->seq_delta, b->zero_run, b->zero_at);
+}
+
 /* 1 complete message, 0 timeout, <0 error. Short live polls can also
  * return 2 at a video fragment boundary to service input and ACKs. */
 static int read_msg(aa_t *a, int timeout_ms)
@@ -326,11 +338,18 @@ static int read_msg(aa_t *a, int timeout_ms)
                 if (!a->tin_w) {
                     /* Whole GCM records: decrypt straight from rx into the message. */
                     size_t outn, used;
+                    unsigned again = aa_tls_rx_recovered;
                     int d = aa_tls_rx_direct(a->ssl, pl, left, a->msg + a->msgn, cap + 1 - a->msgn, &outn, &used);
                     a->msgn += outn;
                     a->mv_direct += outn;
                     if (d == AA_TLS_RX_OVERFLOW || a->msgn > cap) { a->lg("AA rx overflow ch=%d", ch); return -2; }
-                    if (d < 0) { a->lg("AA decrypt direct: bad record MAC ch=%d", ch); return -4; }
+                    if (d < 0) {
+                        a->lg("AA decrypt direct: bad record MAC ch=%d", ch);
+                        log_bad_record(a, "direct", ch, fl, sz);
+                        return -4;
+                    }
+                    if (again != aa_tls_rx_recovered && (aa_tls_rx_recovered <= 5 || aa_tls_rx_recovered % 100 == 0))
+                        log_bad_record(a, "recovered", ch, fl, sz);
                     pl += used;
                     left -= used;
                 }
@@ -359,6 +378,8 @@ static int read_msg(aa_t *a, int timeout_ms)
                         }
                         a->tin_view = NULL;
                         { char e[96]; mbedtls_strerror(r, e, sizeof e); a->lg("AA decrypt -0x%04x %s", -r, e); }
+                        aa_tls_rx_note(a->ssl, pl, left);
+                        log_bad_record(a, "mbedtls", ch, fl, sz);
                         return -4;
                     }
                     a->mv_mbed += a->msgn - before;

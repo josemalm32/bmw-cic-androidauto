@@ -4,7 +4,7 @@
  * the plugin's buttons (aaaudio.on, autoconnect.on). */
 #ifndef AAP_PATHS_H
 #define AAP_PATHS_H
-#define AAP_VERSION   "1.1.4-test14"
+#define AAP_VERSION   "1.1.4-rc1"
 #define AAP_DIR       "/mnt/hbdebug/aap"            /* HDD: binaries + certificate (installer) */
 #define AAP_HD_ON   AAP_DIR "/hd.on" /* installed after a verified C1A or C13 HD patch */
 #define AAP_SD_ONLY "/dev/shmem/aap.sd-only" /* retry SD on next connection until reboot */

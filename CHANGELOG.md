@@ -24,6 +24,8 @@
 - **No picture until Disconnect and Connect after the video DSP got stuck**: Connect, or opening AA again, reboots
   the DSP first.
 - **Less CPU while receiving**: the USB data is read through the processor's cache.
+- **A data record that fails its check is computed once more** before the session is given up. If it fails again,
+  `cicaa.log` gets an `AA bad record` line with the record's header and counters (issues 150, 166).
 - **CIC that restarted during an automatic start**: Autoconnect stays off for the next CIC start (Connect works),
   tries once more after that and pauses if it happens again. A start only counts as good once the CIC's screen
   answers.

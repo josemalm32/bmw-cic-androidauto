@@ -4,7 +4,8 @@ Builds the project's mbedTLS config (patched gcm.c), runs a client/server
 handshake through memory, then feeds the server's records to the client the
 way read_msg does: whole records via aa_tls_rx_direct, a record split over two
 frames via mbedtls_ssl_read, then back to the direct path. Checks plaintext,
-the shared record counter, a tampered tag, and times both paths (host only).
+the shared record counter, a tampered tag, what is reported about a refused record
+(lost neighbour, hole in the data), the second attempt, and times both paths (host only).
 """
 from tempfile import TemporaryDirectory
 from pathlib import Path
@@ -43,6 +44,12 @@ static int ent(void *d, unsigned char *o, size_t n) { static unsigned x = 1; (vo
     while (n--) { x = x * 1103515245u + 12345u; *o++ = (unsigned char)(x >> 16); } return 0; }
 
 static mbedtls_ssl_context cli, srv;
+/* The fast kernel, able to fail once on good data (linker --wrap). */
+static int fail_once;
+int __real_aa_gcm_fast_decrypt(const mbedtls_gcm_context *, const uint8_t *, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, uint8_t *);
+int __wrap_aa_gcm_fast_decrypt(const mbedtls_gcm_context *g, const uint8_t *iv, const uint8_t *aad, size_t an, const uint8_t *in, size_t n, const uint8_t *tag, uint8_t *out) {
+    if (fail_once) { fail_once = 0; memset(out, 0, n); return AA_GCM_FAST_BAD_MAC; }
+    return __real_aa_gcm_fast_decrypt(g, iv, aad, an, in, n, tag, out); }
 static unsigned char msg[1 << 18];
 
 /* Encrypt one record from the server; returns its bytes in s2c. */
@@ -124,7 +131,24 @@ int main(void) {
     { size_t o, u; assert(aa_tls_rx_direct(&cli, wire, n, out, 99, &o, &u) == AA_TLS_RX_OVERFLOW);
       assert(aa_tls_rx_direct(&cli, wire, n, out, 100, &o, &u) == 0 && o == 100 && u == n);
       n = record(plain, 100); memcpy(wire, s2c.b, n); s2c.r = s2c.w = 0; wire[n - 1] ^= 1;
-      assert(aa_tls_rx_direct(&cli, wire, n, out, sizeof out, &o, &u) == AA_TLS_RX_BAD_MAC && u == 0); }
+      assert(aa_tls_rx_direct(&cli, wire, n, out, sizeof out, &o, &u) == AA_TLS_RX_BAD_MAC && u == 0);
+      assert(aa_tls_rx_last.retried == 0 && !aa_tls_rx_last.seq_delta && aa_tls_rx_last.len == n - 5 && aa_tls_rx_last.zero_run < 8);
+      /* Intact record, previous one lost: named, refused, output wiped. */
+      wire[n - 1] ^= 1; memcpy(wire + 1000, wire, n);
+      { size_t n2 = record(plain, 100), k; memcpy(wire, s2c.b, n2); s2c.r = s2c.w = 0;
+        assert(aa_tls_rx_direct(&cli, wire, n2, out, sizeof out, &o, &u) == AA_TLS_RX_BAD_MAC && aa_tls_rx_last.seq_delta == 1);
+        for (k = 0; k < 100; k++) assert(!out[k]);
+        /* Then the lost one and this one in order: the counter did not move. */
+        memcpy(wire + 2000, wire, n2);
+        assert(aa_tls_rx_direct(&cli, wire + 1000, n, out, sizeof out, &o, &u) == 0 && o == 100);
+        /* First computation wrong, data right: accepted at the second attempt. */
+        fail_once = 1;
+        assert(aa_tls_rx_direct(&cli, wire + 2000, n2, out, sizeof out, &o, &u) == 0 && o == 100 && !memcmp(out, plain, 100));
+        assert(aa_tls_rx_recovered == 1 && aa_tls_rx_last.retried == 1);
+        /* A hole in the data. */
+        n2 = record(plain, 1000); memcpy(wire, s2c.b, n2); s2c.r = s2c.w = 0; memset(wire + 200, 0, 32);
+        assert(aa_tls_rx_direct(&cli, wire, n2, out, sizeof out, &o, &u) == AA_TLS_RX_BAD_MAC);
+        assert(aa_tls_rx_last.zero_run >= 32 && aa_tls_rx_last.zero_at <= 200 && !aa_tls_rx_last.seq_delta); } }
     printf("kernel %s\n", aa_gcm_kernel());
     assert(!strcmp(aa_gcm_kernel(), "c"));
     printf("PASS direct GCM: whole, batched, split-to-mbedTLS-and-back, overflow, bad tag\n");
@@ -157,7 +181,7 @@ with TemporaryDirectory() as tmp:
            if f.name not in ('net_sockets.c', 'timing.c')]
     cfg = root / 'src/libcicaa'
     # The project config has no platform entropy: the test seeds the DRBG itself.
-    subprocess.run(['gcc', '-std=c99', '-O2', '-w', '-static', '-I' + str(cfg), '-I' + str(m / 'include'),
+    subprocess.run(['gcc', '-std=c99', '-O2', '-w', '-static', '-Wl,--wrap=aa_gcm_fast_decrypt', '-I' + str(cfg), '-I' + str(m / 'include'),
                     '-I' + str(m / 'library'), '-I' + str(m / 'tests/include'),
                     '-DMBEDTLS_CONFIG_FILE=<cicaa_config.h>', 't.c', str(cfg / 'aa_tls_rx.c'), str(cfg / 'aa_gcm_fast.c'),
                     str(m / 'tests/src/certs.c'), *map(str, lib), '-o', 't.exe'] + (['-lws2_32'] if os.name == 'nt' else []), cwd=t, check=True, capture_output=True)

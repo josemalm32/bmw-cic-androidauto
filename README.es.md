@@ -278,6 +278,12 @@ C16A se mapeó primero a mano; ahora `hmi_profile.py` lo reproduce con tres `--p
 (`0x08d6ebbc`, `0x08d6ed6c`, `0x091fda28`). Su tabla `SigFix` contiene los bytes de esa
 función en C16A.
 
+## Créditos
+
+Decodificador DSP: [bmw-cic-mmi](https://github.com/wdijahah/bmw-cic-mmi) (wdijahah).
+Codificación por USB: [EWESB Coder](https://github.com/Wozzify/EWESB-Coder-Cic) (Wozzify).
+Lista completa de personas que han contribuido: [CREDITS.md](CREDITS.md).
+
 ## Licencia
 
 [PolyForm Noncommercial 1.0.0](LICENSE.md): puedes usarlo, estudiarlo, modificarlo y

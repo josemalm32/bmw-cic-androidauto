@@ -216,8 +216,9 @@ docs/              internals (Spanish)
 * [bmw-cic-mmi](https://github.com/wdijahah/bmw-cic-mmi) (CarPlay port): DSP decoder base,
   L1 display route, camera guard, iDrive and scroll-wheel keys, USB recovery, HmiMain
   profiles and DSP images.
-* Everyone who contributed code, translations, profiles, logs and car tests: see the
-  release notes.
+* [EWESB Coder](https://github.com/Wozzify/EWESB-Coder-Cic) by Wozzify: CIC coding over USB.
+* Everyone who contributed code, translations, profiles, logs and car tests: see
+  [CREDITS.md](CREDITS.md).
 
 ## License
 

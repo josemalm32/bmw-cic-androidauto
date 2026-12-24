@@ -21,6 +21,9 @@
 
 ### Fixes
 
+- **No picture until Disconnect and Connect after the video DSP got stuck**: Connect, or opening AA again, reboots
+  the DSP first.
+- **Less CPU while receiving**: the USB data is read through the processor's cache.
 - **CIC that restarted during an automatic start**: Autoconnect stays off for the next CIC start (Connect works),
   tries once more after that and pauses if it happens again. A start only counts as good once the CIC's screen
   answers.

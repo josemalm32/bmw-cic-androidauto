@@ -10,6 +10,10 @@
 #include <time.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <sys/neutrino.h>
+#include <sys/syspage.h>
 #include <sys/usbdi.h>
 #include "aa_core.h"
 #include "aa_usb.h"
@@ -83,6 +87,18 @@ static struct usbd_device *g_acc;
 static struct usbd_pipe *g_pin, *g_pout;
 static struct usbd_urb *g_urb_in, *g_urb_out;
 static unsigned char *g_bin, *g_bout;
+/* libusbdi's memory is mapped PROT_NOCACHE: every load of a received byte goes to the bus. The bytes are read through
+ * a second, cached mapping of the same physical pages (idea and cache rules from the CarPlay port's usb_qnx.c): what
+ * arrived is ocbi'd before its first load, and nothing is ever written through the view, so no dirty line can land
+ * on a later transfer. g_bin starts on a cache line inside g_bin_mem (usbd_alloc returns page + 8). */
+#define IN_SIZE 16384
+#define OC_LINE 32u
+static unsigned char *g_bin_mem;
+static const unsigned char *g_view;      /* NULL: read g_bin itself */
+static void *g_view_map;
+static size_t g_view_len;
+static int g_view_bad;                   /* the view once differed from the buffer: not used again */
+static unsigned g_view_checks;           /* completions still compared with the uncached buffer */
 
 static int ctl(struct usbd_device *dev, struct usbd_pipe *p, int dir_in, int req, int val, int idx,
                void *data, int len)
@@ -171,6 +187,57 @@ static int aoa_switch(usbd_device_instance_t *in)
     return rc < 0 ? AOA_START_FAILED : proto;
 }
 
+static void line_invalidate(const unsigned char *p, unsigned n)
+{
+#ifdef __SH4__
+    const unsigned char *end = p + n;
+    for (; p < end; p += OC_LINE) __asm__ __volatile__("ocbi @%0" : : "r"(p) : "memory");
+#else
+    (void)p; (void)n;
+#endif
+}
+static void view_close(void)
+{
+    if (g_view_map) munmap(g_view_map, g_view_len);
+    g_view_map = 0; g_view = 0;
+}
+/* ns per 100 bytes of memcpy from src, best of 3 */
+static unsigned read_cost(unsigned char *tmp, const unsigned char *src, unsigned n, int cold)
+{
+    unsigned long long hz = SYSPAGE_ENTRY(qtime)->cycles_per_sec, best = ~0ULL, t;
+    int i;
+    for (i = 0; i < 3; ++i) {
+        if (cold) line_invalidate(src, n);
+        t = ClockCycles(); memcpy(tmp, src, n); t = ClockCycles() - t;
+        if (t < best) best = t;
+    }
+    return hz ? (unsigned)(best * 1000000000ULL / hz * 100u / n) : 0;
+}
+/* Before the first request: nothing may be arriving in g_bin yet. */
+static void view_open(void)
+{
+    off64_t phys = 0;
+    size_t contig = 0, off;
+    unsigned char *tmp;
+    void *m;
+    if (g_view_bad) return;
+    if (mem_offset64(g_bin, NOFD, IN_SIZE, &phys, &contig) != 0 || contig < IN_SIZE) {
+        LG("USB in: read uncached (errno=%d contiguous=%u)", errno, (unsigned)contig);
+        return;
+    }
+    off = (size_t)(phys & 4095);
+    g_view_len = (off + IN_SIZE + 4095) & ~(size_t)4095;
+    m = mmap64(0, g_view_len, PROT_READ | PROT_WRITE, MAP_PHYS | MAP_SHARED, NOFD, phys - (off64_t)off);   /* ocbi counts as a write */
+    if (m == MAP_FAILED) { LG("USB in: read uncached (mmap errno=%d)", errno); return; }
+    g_view_map = m; g_view = (const unsigned char *)m + off;
+    g_view_checks = 64;
+    if ((tmp = malloc(8192)) != 0) {
+        LG("USB in: cached view, ns per 100 bytes: uncached %u, cached %u", read_cost(tmp, g_bin, 8192, 0),
+           read_cost(tmp, g_view, 8192, 1));
+        free(tmp);
+    }
+}
+
 static int open_accessory(usbd_device_instance_t *in)
 {
     struct usbd_desc_node *root = 0, *node;
@@ -193,8 +260,11 @@ static int open_accessory(usbd_device_instance_t *in)
     LG("ACC pipes in=%p out=%p", (void *)g_pin, (void *)g_pout);
     if (!g_pin || !g_pout) return -2;
     g_urb_in = usbd_alloc_urb(0); g_urb_out = usbd_alloc_urb(0);
-    g_bin = usbd_alloc(16384); g_bout = usbd_alloc(16384 + 64);
-    return (g_urb_in && g_urb_out && g_bin && g_bout) ? 0 : -3;
+    g_bin_mem = usbd_alloc(IN_SIZE + OC_LINE); g_bout = usbd_alloc(16384 + 64);
+    if (!g_urb_in || !g_urb_out || !g_bin_mem || !g_bout) return -3;
+    g_bin = (unsigned char *)(((unsigned long)g_bin_mem + OC_LINE - 1) & ~(unsigned long)(OC_LINE - 1));
+    view_open();
+    return 0;
 }
 
 /* usbd_io() is asynchronous on this io-usb (car log: bulk OUT returned rc=0 with
@@ -313,6 +383,19 @@ static int post_in(void)
     return 0;
 }
 
+/* After a completion, before its first load: the stale lines go. */
+static void view_arrived(unsigned got)
+{
+    if (!g_view || !got) return;
+    line_invalidate(g_view, got);
+    if (!g_view_checks) return;
+    --g_view_checks;
+    if (memcmp(g_view, g_bin, got)) {
+        g_view = 0; g_view_bad = 1;      /* unmapped at close */
+        LG("USB in: the cached view differs, reading uncached from now on");
+    }
+}
+
 static int t_recv(void *ctx, unsigned char *b, int n, int timeout_ms)
 {
     _uint32 st = 0, got = 0;
@@ -321,7 +404,7 @@ static int t_recv(void *ctx, unsigned char *b, int n, int timeout_ms)
     (void)ctx;
     if (g_rem_len) {
         int k = (int)g_rem_len < n ? (int)g_rem_len : n;
-        memcpy(b, g_bin + g_rem_off, k); g_rem_off += k; g_rem_len -= k;
+        memcpy(b, (g_view ? g_view : g_bin) + g_rem_off, k); g_rem_off += k; g_rem_len -= k;
         if (live && !g_rem_len) (void)post_in();
         return k;
     }
@@ -336,8 +419,9 @@ static int t_recv(void *ctx, unsigned char *b, int n, int timeout_ms)
     }
     urc = usbd_urb_status(g_urb_in, &st, &got);
     if ((st & USBD_URB_STATUS_MASK) != USBD_STATUS_CMP) { log_xfer("in", st, got, 16384, urc, quiet_ms); return -1; }
+    view_arrived(got);
     if ((int)got > n) { g_rem_off = n; g_rem_len = got - n; got = n; }
-    memcpy(b, g_bin, got);
+    memcpy(b, g_view ? g_view : g_bin, got);
     /* A failed speculative post is retried by the next receive. Always
        deliver the bytes already copied, even across a disconnect. */
     if (live && got && !g_rem_len) (void)post_in();
@@ -486,10 +570,11 @@ int aa_usb_reset(void)
 void aa_usb_close(void)
 {
     g_rem_len = 0;
+    view_close();       /* our own mapping, not io-usb's */
     if (g_dead) {   /* nothing of it is touched (it may wait for a wedged io-usb); the connection stays for
                        the next open, which restarts io-usb or closes it (dead_restart) */
         if (LG) LG("USB close: dead link, pipes and connection left for the io-usb restart");
-        g_pin = g_pout = 0; g_acc = 0; g_urb_in = g_urb_out = 0; g_bin = g_bout = 0; g_in_pending = 0; g_rem_len = 0;
+        g_pin = g_pout = 0; g_acc = 0; g_urb_in = g_urb_out = 0; g_bin = g_bin_mem = g_bout = 0; g_in_pending = 0; g_rem_len = 0;
         release_bus();
         return;
     }
@@ -499,9 +584,9 @@ void aa_usb_close(void)
     if (g_acc) usbd_detach(g_acc);
     if (g_urb_in) usbd_free_urb(g_urb_in);
     if (g_urb_out) usbd_free_urb(g_urb_out);
-    if (g_bin) usbd_free(g_bin);
+    if (g_bin_mem) usbd_free(g_bin_mem);
     if (g_bout) usbd_free(g_bout);
-    g_pin = g_pout = 0; g_acc = 0; g_urb_in = g_urb_out = 0; g_bin = g_bout = 0;
+    g_pin = g_pout = 0; g_acc = 0; g_urb_in = g_urb_out = 0; g_bin = g_bin_mem = g_bout = 0;
     if (g_conn) usbd_disconnect(g_conn);
     g_conn = 0;
     forget_devices();

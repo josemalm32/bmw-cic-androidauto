@@ -22,6 +22,7 @@ static unsigned now;
 #define AAP_LIB "lib"
 static unsigned mono_ms(){return now;}
 static int auto_busy_control(){return 0;}
+static const char* volatile g_step;
 static bool file_exists(const char* p){
     if (!strcmp(p,"on"))return enabled;
     if (strstr(p,"io-usb"))return usb;
@@ -42,6 +43,7 @@ static void* dlopen(const char*,int){return &app;}
 static void* dlsym(void*,const char* n){return !strcmp(n,"cicaa_watch")?(void*)watch:(void*)idle;}
 """ + s[s.index("#define AA_USB_NODE"):s.index("static volatile int g_ptt_state")] + r"""
 static bool connect_aa(bmw::PluginApp*,int automatic){assert(automatic);++run;g_aa_polling=1;return true;}
+static int clamp_reads; static void clamp_read(){++clamp_reads;}
 int main(){
     AaAuto a;
     a.init(0);
@@ -64,11 +66,13 @@ int main(){
     for(now=1000;now<=30000;now+=1000)w.poll(now);
     assert(!watch_calls && !g_aux_job_connect);
     pressure=0;
-    for(;now<=38000;now+=1000)w.poll(now);
+    for(;now<=44000;now+=1000)w.poll(now);
+    assert(!watch_calls && !g_aux_job_connect);          /* 5 s of calm are not enough any more */
+    for(;now<=50000;now+=1000)w.poll(now);
     assert(g_aux_job_connect);
     token=0;aux_tick();assert(!run);
     w.poll(now);token=2;
-    for(;now<=42000;now+=1000)w.poll(now);
+    for(unsigned e=now+4000;now<=e;now+=1000)w.poll(now);
     assert(g_aux_job_connect);g_user_off=1;aux_tick();assert(!run);
     g_user_off=0;w.poll(now+=1000);aux_tick();assert(run==1 && mark);
     w.poll(now+=1000);auto_end(1);g_aa_polling=0;enabled=0;
@@ -79,6 +83,22 @@ int main(){
     w.init(now);w.poll(now+=1000);assert(w.blocked);
     ++g_auto_reset;auto_clear_marks();w.poll(now+=1000);assert(!w.blocked);
     usb=0;w.poll(now+=1000);assert(!w.watching && !g_aux_job_connect);
+    /* a CIC that stays busy: manual Connect after two minutes, never an automatic start */
+    usb=1;mark=retry=0;g_boot_ready=0;g_aux_job_connect=0;watch_calls=0;pressure=1;w.init(now);
+    unsigned t0=now;
+    for(;now<t0+119000;)w.poll(now+=1000);
+    assert(!g_boot_ready);
+    for(;now<t0+300000;)w.poll(now+=1000);
+    assert(g_boot_ready && !w.state.ready && !watch_calls && !g_aux_job_connect);
+    /* ignition off: held back, released when it comes on; not known: as before */
+    pressure=0;g_boot_ready=0;g_user_off=0;token=9;g_clamp=0;w.init(now);clamp_reads=0;
+    for(unsigned e=now+90000;now<e;){w.poll(now+=1000);aux_tick();}
+    assert(w.state.ready && clamp_reads==1 && !g_aa_polling && !g_aux_job_connect);
+    g_clamp=1;
+    for(unsigned e=now+4000;now<e;){w.poll(now+=1000);aux_tick();}
+    assert(g_aa_polling);g_aa_polling=0;
+    g_auto_session=1;mark=1;auto_sleep_seen();assert(!mark);
+    g_auto_session=0;mark=1;auto_sleep_seen();assert(mark);
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

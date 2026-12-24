@@ -7,7 +7,8 @@
 extern "C" {
 #endif
 extern volatile int aal1_logs;       /* plugin.log enabled */
-int aal1_start(void);                 /* HMI thread, before cicaalive starts: surfaces, hook, flip thread. 0 ok */
+int aal1_start(void);                 /* HMI thread, before cicaalive starts: surfaces, hook, flip thread. 0 ok,
+                                       * 1 surfaces still being filled black (call again next tick), -1 failed */
 void aal1_take(void);                 /* the plugin showed its list {29}: L1 is ours (waits for the first picture) */
 void aal1_assert(void);               /* right after a show list of the plugin's own */
 void aal1_handback(const char *why);  /* the screen goes back (menu, camera, end); idempotent */

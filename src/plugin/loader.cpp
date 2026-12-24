@@ -142,6 +142,10 @@ static void* aap_create(bmw::IDispatcher& dispatcher, const char* name,
     install<ACTION_AUDIO>(app);
     install<ACTION_LOGS>(app);
     install<ACTION_AUTO>(app);
+    install<ACTION_NIGHT_FIRST>(app);
+    install<ACTION_NIGHT_FIRST + 1>(app);
+    install<ACTION_NIGHT_FIRST + 2>(app);
+    install<ACTION_NIGHT_FIRST + 3>(app);
     g_app = app; g_quit = 0;
     g_hmi_tid = pthread_self();
     g_pu = capture_pu();

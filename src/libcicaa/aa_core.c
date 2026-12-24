@@ -30,6 +30,7 @@
 #include "mbedtls/error.h"
 #include "aa_tls_rx.h"
 #include "aa_gcm_fast.h"
+#include "aa_night.h"
 
 enum { CH_CONTROL = 0, CH_INPUT = 1, CH_SENSOR = 2, CH_VIDEO = 3 };
 enum { F_FIRST = 1, F_LAST = 2, F_COMPLETE = 3, F_CONTROL = 4, F_ENC = 8 };
@@ -551,13 +552,67 @@ static int driver_right(void)
     while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
     return *p == 'r' || *p == 'R';
 }
+/* NIGHT_DATA(10), the Day/Night page of the plugin: fixed day or night, or worked out from the sun at the car's
+ * position (aa_night.h). Not announced for "Auto (phone)", nor for "Auto (car)" while the CIC's clock is not set:
+ * the phone then decides. daynight.txt is read at each connection, a change during a session is CICAA_IN_NIGHT. */
+#define NIGHT_CHECK_US 10000000ULL
+static struct { int on, mode, val, have_pos; double lat, lon; unsigned long long next; } g_night;
+static int night_clock(long *utc)
+{
+    time_t now = time(0); struct tm tm; int dst, zone;
+    /* Until the first position: 50 north, 10 east. */
+    if (!g_night.have_pos) { g_night.lat = 50.0; g_night.lon = 10.0; }
+    if (!localtime_r(&now, &tm) || tm.tm_year + 1900 < 2025 || tm.tm_year + 1900 > 2060) return 0;
+    zone = night_zone(g_night.lat, g_night.lon, &dst);
+    *utc = night_utc(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, zone, dst);
+    return 1;
+}
+/* 1 = the state changed */
+static int night_update(void)
+{
+    long utc; int v = g_night.mode == AAP_NIGHT_NIGHT;
+    if (g_night.mode == AAP_NIGHT_CAR) {
+        if (!night_clock(&utc)) return 0;
+        v = night_from_sun(night_sun(utc, g_night.lat, g_night.lon), g_night.val);
+    }
+    if (v == g_night.val) return 0;
+    g_night.val = v;
+    return 1;
+}
+static void night_begin(aa_t *a)
+{
+    char b[8];
+    g_night.on = 0; g_night.val = -1;              /* the position stays known */
+    g_night.mode = AAP_NIGHT_MODE(read_small(AAP_DAYNIGHT_TXT, b, sizeof b) ? b[0] : 0);
+    if (g_night.mode == AAP_NIGHT_PHONE) return;
+    if (!night_update()) { a->lg("DAYNIGHT not sent: the CIC's clock is not set"); return; }
+    g_night.on = 1; g_night.next = mono_us() + NIGHT_CHECK_US;
+}
+static void night_send(aa_t *a)
+{
+    pb_t ev, s;
+    memset(&ev, 0, sizeof ev); memset(&s, 0, sizeof s);
+    pb_u(&s, 1, g_night.val == 1);     /* NightModeData{1 is_night} */
+    pb_msg(&ev, 10, &s);
+    send_msg(a, CH_SENSOR, 0, SENSOR_EVENT, ev.b, ev.n);
+    a->lg("DAYNIGHT -> phone: %s (%s)", g_night.val == 1 ? "night" : "day",
+          g_night.mode != AAP_NIGHT_CAR ? "fixed" : g_night.have_pos ? "sun at the CIC's position" : "no position yet");
+}
+/* From the main loop: at most one look every 10 s, one message per change. */
+static void night_tick(aa_t *a)
+{
+    if (!g_night.on || !a->vframes || mono_us() < g_night.next) return;
+    g_night.next = mono_us() + NIGHT_CHECK_US;
+    if (night_update()) night_send(a);
+}
 static int send_sd_response(aa_t *a)
 {
     pb_t sd, ch, sub, cfg, item;
     unsigned mw, mh, dpi; int vfile, rhd = driver_right();
     g_gps_off = gps_off();
+    night_begin(a);
     memset(&sd, 0, sizeof sd);
-    /* channel 2: sensor DRIVING_STATUS(13). NIGHT_DATA(10) is no longer announced: 1.0
+    /* channel 2: sensor DRIVING_STATUS(13). NIGHT_DATA(10) unless the Day/Night page says "Auto (phone)": 1.0
        always reported "day", which overrides the phone's automatic day/night. Without the
        sensor the phone follows its own setting (automatic = by sunset). */
     memset(&ch, 0, sizeof ch); memset(&sub, 0, sizeof sub);
@@ -566,6 +621,7 @@ static int send_sd_response(aa_t *a)
        stays good in tunnels, car parks and street canyons) is forwarded from the plugin,
        see input_drain(). The phone uses it for navigation instead of its own GPS. */
     if (!g_gps_off) { memset(&item, 0, sizeof item); pb_u(&item, 1, 1); pb_msg(&sub, 1, &item); }
+    if (g_night.on) { memset(&item, 0, sizeof item); pb_u(&item, 1, 10); pb_msg(&sub, 1, &item); }
     pb_u(&ch, 1, CH_SENSOR); pb_msg(&ch, 2, &sub); pb_msg(&sd, 1, &ch);
     /* channel 3: video H.264 800x480, 30 fps (v19). Default: UI area 720x360 in the
        top-left corner (see aap_paths.h). video.txt overrides margins/dpi; then the UI is
@@ -627,6 +683,7 @@ static void send_sensor_events(aa_t *a)
     pb_msg(&ev, 13, &s);
     send_msg(a, CH_SENSOR, 0, SENSOR_EVENT, ev.b, ev.n);
     a->lg("AA tx sensor event (driving=parked)");
+    if (g_night.on) night_send(a);
 }
 
 /* One phone credit. Pace only here: the display acknowledges completed pictures immediately. */
@@ -819,6 +876,10 @@ static void input_events(aa_t *a)
             a->lg("V58 disconnect: SHUTDOWN_REQUEST %s", a->bye ? "sent" : "failed");
             continue;
         }
+        if (kind == CICAA_IN_NIGHT) {
+            if (g_night.on && code != AAP_NIGHT_PHONE) { g_night.mode = code; g_night.next = 0; }   /* night_tick sends it */
+            continue;
+        }
         if (kind == CICAA_IN_LOCATION) {
             /* V61: CIC position from the plugin (RHMI data model vehicle.location, text
                "lat,lon" in CIC units: 2^32 = 360 degrees) -> SensorEvent{1 LocationData{
@@ -827,9 +888,12 @@ static void input_events(aa_t *a)
                as 10 m. Only sent once video runs (the session is fully up). The plugin
                delivers about one position per second. Car test: AA navigation followed the
                car smoothly, also in tunnels and an underground car park. */
-            static unsigned gps_sent;
             int lat_e7 = (int)(((long long)code * 1800000000LL) >> 31);
             int lon_e7 = (int)(((long long)val * 1800000000LL) >> 31);
+            if (code || val) {         /* for "Auto (car)" day/night; stays in the CIC, also with gps.txt "off" */
+                if (!g_night.have_pos) g_night.next = 0;
+                g_night.have_pos = 1; g_night.lat = lat_e7 / 1e7; g_night.lon = lon_e7 / 1e7;
+            }
             if (!a->vframes || g_gps_off) continue;
             memset(&ev, 0, sizeof ev); memset(&item, 0, sizeof item);
             ts = mono_us();
@@ -837,8 +901,6 @@ static void input_events(aa_t *a)
             pb_s32(&item, 2, lat_e7); pb_s32(&item, 3, lon_e7); pb_u(&item, 4, 10000);
             pb_msg(&ev, 1, &item);
             send_msg(a, CH_SENSOR, 0, SENSOR_EVENT, ev.b, ev.n);
-            if (++gps_sent == 1 || !(gps_sent & 63))
-                a->lg("V61 GPS -> phone #%u lat_e7=%d lon_e7=%d", gps_sent, lat_e7, lon_e7);
             continue;
         }
         ev.n = outer.n = item.n = 0; /* pb_* appends only the encoded bytes */
@@ -1131,6 +1193,7 @@ int aa_session(aa_transport_t *t, const aa_pki_t *pki, aa_log_fn lg, aa_status_f
         if (av_failed()) { snprintf(summary,sn,"V13 video backend failure (see log)"); break; }
         unsigned long long tick = mono_us();
         input_drain(a);
+        night_tick(a);
         if (a->tx_failed) break;
         if (mono_us() - tick >= 150000ULL)
             lg("AA slow input/poll %lu ms", (unsigned long)((mono_us()-tick)/1000ULL));

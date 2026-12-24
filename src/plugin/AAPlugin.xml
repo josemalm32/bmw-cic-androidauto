@@ -10,17 +10,51 @@
       <raAction id="211" />
       <raAction id="204" />
       <raAction id="191" />
+      <combinedAction id="197" sync="TRUE">
+        <actions>
+          <raAction id="192" />
+          <hmiAction id="205" target="10" />
+        </actions>
+      </combinedAction>
+      <combinedAction id="198" sync="TRUE">
+        <actions>
+          <raAction id="193" />
+          <hmiAction id="207" target="10" />
+        </actions>
+      </combinedAction>
+      <combinedAction id="199" sync="TRUE">
+        <actions>
+          <raAction id="194" />
+          <hmiAction id="208" target="10" />
+        </actions>
+      </combinedAction>
+      <combinedAction id="200" sync="TRUE">
+        <actions>
+          <raAction id="195" />
+          <hmiAction id="209" target="10" />
+        </actions>
+      </combinedAction>
+      <hmiAction id="196" target="20" />
     </actions>
     <models>
       <raBoolModel id="246" value="FALSE" />
       <raBoolModel id="247" value="FALSE" />
       <raBoolModel id="248" value="FALSE" />
+      <raBoolModel id="232" value="FALSE" />
+      <raBoolModel id="233" value="TRUE" />
+      <raBoolModel id="234" value="FALSE" />
+      <raBoolModel id="235" value="FALSE" />
       <raDataModel id="186" />
       <raDataModel id="240" />
       <raDataModel id="241" />
       <raDataModel id="243" />
       <raDataModel id="244" />
       <raDataModel id="245" />
+      <raDataModel id="249" />
+      <raDataModel id="250" />
+      <raDataModel id="251" />
+      <raDataModel id="252" />
+      <raDataModel id="253" />
       <raDataRequestModel id="230" modelType="vehicle.location" />
       <raDataRequestModel id="231" modelType="mmi.language" />
     </models>
@@ -32,7 +66,16 @@
           <radiobutton id="16" action="189" text="AA Audio" model="246" textModel="243" />
           <radiobutton id="14" action="204" text="Logging" model="247" textModel="244" />
           <radiobutton id="17" action="191" text="Autoconnect" model="248" textModel="245" />
+          <button id="18" action="196" text="Day/Night" model="249" />
           <label id="13" text="" model="186" />
+        </components>
+      </hmiState>
+      <hmiState id="20" text="Android Auto">
+        <components>
+          <radiobutton id="21" action="197" text="Auto (car)" model="232" textModel="250" />
+          <radiobutton id="22" action="198" text="Auto (phone)" model="233" textModel="251" />
+          <radiobutton id="23" action="199" text="Day" model="234" textModel="252" />
+          <radiobutton id="24" action="200" text="Night" model="235" textModel="253" />
         </components>
       </hmiState>
       <terminalUI id="210" action="211" text="Auto">

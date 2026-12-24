@@ -295,6 +295,28 @@ static void *flip_main(void *u)
     return 0;
 }
 
+/* UYVY black: the DSP writes only the picture, centred; the bands stay black. About 0.22 s per surface over PCI,
+ * so not on the HMI thread: car 2026-12-24, HmiMain stopped answering right after 0.7 s of it, 80 s after the CIC
+ * started. The surfaces are never freed, and cicaalive starts only once this is done. */
+static volatile int g_black;          /* 0 not started, 1 filling, 2 done */
+static void *black_main(void *u)
+{
+    int i;
+    (void)u;
+    for (i = 0; i < L1_NSURF; i++) {
+        unsigned y, x;
+        if (!g_s[i].info.vaddr)
+            continue;
+        for (y = 0; y < L1_H; y++) {
+            volatile uint32_t *row = (volatile uint32_t *)((uint8_t *)g_s[i].info.vaddr + (size_t)y * g_s[i].info.stride);
+            for (x = 0; x < L1_W / 2u; x++)
+                row[x] = 0x10801080u;
+        }
+    }
+    g_black = 2;
+    return 0;
+}
+
 int aal1_start(void)
 {
     const char *code = 0;
@@ -302,7 +324,11 @@ int aal1_start(void)
     int f, n;
     if (g_started)
         return g_started > 0 ? 0 : -1;
+    if (g_black == 1)
+        return 1;
     g_started = -1;
+    if (g_black == 2)
+        goto filled;
     if (bars_read() != 0) {
         LOGE(TAG, "no Carmine BARs: no L1 route");
         return -1;
@@ -311,6 +337,18 @@ int aal1_start(void)
         LOGE(TAG, "l1_setup failed: %s", code ? code : "?");
         return -1;
     }
+    {
+        pthread_t th;
+        g_black = 1;
+        if (pthread_create(&th, 0, black_main, 0) == 0) {
+            pthread_detach(th);
+            g_started = 0;
+            return 1;
+        }
+        LOGW(TAG, "black fill thread not started: filled here");
+        black_main(0);
+    }
+filled:
     n = snprintf(b, sizeof b, "AAL1 %d %x %x %x %x\n", L1_NSURF, (unsigned)L1_STRIDE, (unsigned)g_s[0].bus,
                  (unsigned)g_s[1].bus, (unsigned)g_s[2].bus);
     f = open(AAP_L1_SHM, O_WRONLY | O_CREAT | O_TRUNC, 0644);

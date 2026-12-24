@@ -118,6 +118,11 @@ What is installed:
 * **AA Audio / BT Audio**: music over USB through the CIC's music DSP, or over Bluetooth.
 * **Autoconnect**: AA starts by itself once the CIC has finished loading and the phone is
   plugged in.
+* **Day/Night**: Android Auto's light or dark theme. **Auto (car)** follows the sun at the
+  car's position, **Auto (phone)** (default) leaves it to the phone, **Day** and **Night** are
+  fixed. The button shows the current choice. Auto (car) uses the car's clock: keep it on
+  summer or winter time as the season asks. A change from or to Auto (phone) ends a
+  running session; press Connect again.
 * **Logs**: off by default. With logs on, files are kept on the CIC and moved to the stick
   (`AALOGS/1`, `AALOGS/2`, …) the next time the install stick is plugged in.
 

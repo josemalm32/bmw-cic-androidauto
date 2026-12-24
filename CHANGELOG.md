@@ -6,6 +6,10 @@
 
 - **HmiMain B1107-501-1123O (Build 38) profile.**
 - **`dra300_packs.txt` on the stick** is installed like the other settings (AA Audio latency).
+- **Day/Night page** in the plugin's menu: `Auto (car)`, `Auto (phone)`, `Day` or `Night` for Android
+  Auto's theme. `Auto (car)` follows the sun at the car's position. Default: `Auto (phone)`, as before.
+- **Autoconnect waits for the ignition** where the CIC reports it.
+- The car's position is no longer written to the logs.
 - **`INSTALL:` line** at the end of `AAINSTALL.TXT`: `OK`, or the step that stopped it.
 
 ### Fixes

@@ -15,7 +15,7 @@ full_geom.txt geom.txt geomzoom.txt geomwide.txt dspl2.on fastswitch.on cpr.on
 carmine.txt voice_out.txt""".split())
 keep = set("""video.txt hd.on maxfps.txt keymap.txt logs.on custom.on aahistory.txt
 autoconnect.on aaaudio.on hu.crt hu.key h264blob.bin mic_voice.txt segt.on
-driver.txt gps.txt vlead_ms.txt dra300_ms.txt hmi_profile.txt""".split())
+driver.txt gps.txt daynight.txt vlead_ms.txt dra300_ms.txt hmi_profile.txt""".split())
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     for folder in ("usb", "hdd"):

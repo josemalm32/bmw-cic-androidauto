@@ -58,6 +58,9 @@ enum {
     ACTION_BACK_MAIN = 3,          /* hmiAction -> page 10 */
     ACTION_CONNECT = 181, ACTION_LOGS = 204, ACTION_DISCONNECT = 187,
     ACTION_AUDIO = 189, ACTION_AUTO = 191,
+    ACTION_NIGHT_FIRST = 192,      /* Day/Night page: 192..195 = AAP_NIGHT_* (car, phone, day, night), then back to page 10 */
+    MODEL_NIGHT_ON = 232,          /* its four bool models, 232..235 */
+    MODEL_NIGHT_TEXT = 249,        /* "Day/Night: <choice>" button, then the four texts 250..253 */
     MODEL_STATUS = 186, MODEL_AUDIO_ON = 246, MODEL_LOGS_ON = 247, MODEL_AUTO_ON = 248,
     BTN_DISCONNECT = 15,           /* AAPlugin.xml button id of Disconnect */
     MODEL_BTN_FIRST = 240,
@@ -66,7 +69,7 @@ enum {
     EVENT_OPEN_AA = 202, EVENT_MAIN = 206
 };
 
-// ABI v2 (aap_hmi_v2). The loader owns PluginApp and the five XML actions.
+// ABI v2 (aap_hmi_v2). The loader owns PluginApp and the XML actions.
 // run: post fn(arg) to the HMI thread through the executor of ProcUnit pu (captured by the loader at create);
 // any thread; 0 when the build or the executor is not verified (nothing posted).
 struct AapHmi {

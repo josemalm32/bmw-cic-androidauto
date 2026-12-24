@@ -1046,13 +1046,6 @@ static int surface_check(struct l1_surface *s, int i)
         LOGE(TAG, "l1.gf.surface_info: surface %d is not 1280x480 with 2 bytes per pixel and a paddr", i);
         return -1;
     }
-    if (s->info.vaddr) {   /* UYVY black: the DSP writes only the picture, centred; the bands stay black */
-        unsigned y, x;
-        for (y = 0; y < L1_H; y++) {
-            volatile uint32_t *row = (volatile uint32_t *)((uint8_t *)s->info.vaddr + (size_t)y * s->info.stride);
-            for (x = 0; x < L1_W / 2u; x++) row[x] = 0x10801080u;
-        }
-    }
     if (s->info.stride != L1_STRIDE)
         LOGW(TAG, "surface %d stride %u, carmine_alloc_surface gives %u", i, s->info.stride, L1_STRIDE);
     len = (uint64_t)s->info.stride * L1_H;

@@ -20,7 +20,9 @@ struct AaAuto {
             quiet = 0;
         else quiet += elapsed;
         sampled = idle_ms >= 0;
-        if ((now - start >= 30000 && quiet >= 5000) ||
+        /* 15 s of calm: 5 s can be the pause between two loading phases (car 2026-12-24, red screen right
+         * after an automatic start). A CIC that is never that calm gets 5 s after two minutes. */
+        if ((now - start >= 30000 && quiet >= (now - start < 120000 ? 15000u : 5000u)) ||
             (now - start >= 60000 && idle_ms < 0)) ready = 1;
         return ready != 0;
     }

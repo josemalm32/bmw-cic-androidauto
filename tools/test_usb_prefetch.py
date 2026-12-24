@@ -10,7 +10,7 @@ code = r"""
 typedef unsigned _uint32;
 static unsigned char g_bin[16384];
 static unsigned g_last_in, posts, fail;
-static int g_gen, g_acc_gen;
+static int g_gen, g_acc_gen; static volatile int g_gone;
 static void LG(const char *f, ...) { (void)f; }
 #define aa_usb_power_log(...) ((void)0)
 #define aa_ehci_log(...) ((void)0)
@@ -46,15 +46,22 @@ int main(void) {
     completed=0;
     assert(t_recv(0,data,16384,1)==0 && posts==3 && g_in_pending);
     aa_usb_wake_input();
-    assert(input_wake && !xw_wait(&g_wout,1) && input_wake);
+    assert(input_wake && !xw_wait(&g_wout,1,1) && input_wake);
     assert(t_recv(0,data,16384,5)==0 && !input_wake && g_in_pending && posts==3);
     aa_usb_wake_input();
     xfer_cb(NULL,NULL,&g_win);
-    assert(xw_wait(&g_win,500) && input_wake);
+    assert(xw_wait(&g_win,500,0) && input_wake);
     fail=1;
     assert(t_recv(0,data,16384,3)==16384 && data[0]==3 && !g_in_pending);
     assert(!input_wake);
     assert(t_recv(0,data,16384,5)==16384 && posts==5 && g_in_pending && data[16383]==4);
+    /* accessory removed: no wait, but bytes that already arrived are still delivered */
+    completed=1; g_gone=1;
+    assert(t_recv(0,data,16384,5000)==16384 && data[0]==5);
+    assert(t_recv(0,data,16384,5000)==-1 && posts==5);
+    g_gone=0; assert(t_recv(0,data,16384,1)==0 && g_in_pending);
+    g_gone=1; wake_removed(); time_t t0=time(0);
+    assert(t_recv(0,data,16384,5000)==-1 && time(0)-t0<3);
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

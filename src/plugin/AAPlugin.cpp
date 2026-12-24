@@ -2568,6 +2568,7 @@ typedef unsigned (*ParcelSize)(const bmw::Parcel*);
 typedef const unsigned char* (*ParcelRaw)(const bmw::Parcel*);
 static ParcelSize parcel_size = 0;
 static ParcelRaw parcel_raw = 0;
+static unsigned g_tui8_down = 0;   /* B1009 8-byte parcels: button pressed and sent to the phone */
 static void parcel_reader_init() {
     if (parcel_size && parcel_raw) return;
     for (int i = 0; i < 2; ++i) {
@@ -2584,6 +2585,41 @@ static bool onLegacyParcel(const bmw::Parcel& p, bool focus) {
     if (!focus && (g_tui_slot || g_cam_view)) return false;
     const unsigned len = parcel_size(&p);
     unsigned key = 0;
+    if (!focus && len == 8u) {
+        /* B1009 (2010 framework, 1019C / 1023x): CTerminalUIState::onKeyInputEvent sends
+           [u16 action] [u16 detents] [u16 key] [u8 released] [u8 longpress], big-endian, flags 0/255.
+           Rotary 13/14: one event per move, detents 0 = 1. Buttons: a press and a release of their own. */
+        const unsigned char* b = parcel_raw(&p);
+        if (!b) return false;
+        const unsigned act = (unsigned)b[0] << 8 | b[1], cnt = (unsigned)b[2] << 8 | b[3];
+        key = (unsigned)b[4] << 8 | b[5];
+        if (act != AA_KEYS || (b[6] && b[6] != 1 && b[6] != 255) || (b[7] && b[7] != 1 && b[7] != 255)) {
+            alog_val("TerminalUI ignored 8-byte parcel, action", (int)act);
+            return false;
+        }
+        if (key != 2 && (key < 8 || key > 14)) { alog_val("TerminalUI ignored key", key); return false; }
+        const unsigned valid = (1u << 11) | (1u << 12);
+        unsigned v[16] = {0};
+        v[11] = key;
+        if (b[6]) {                                        /* release: only of a press the phone got */
+            if (g_tui8_down != key) return false;
+            g_tui8_down = 0;
+            key_dispatch(0, v, valid);
+            return false;
+        }
+        if (b[7] && g_tui8_down == key) return false;      /* long-press notice of a key already down */
+        v[12] = 1;
+        if (g_focus_left && !g_live_user) { key_dispatch(0, v, valid); return false; }
+        if (page_back()) return false;
+        if (!g_live_disp || !g_live_user) return false;
+        if (key >= 13) {
+            for (unsigned i = 0; i < (cnt ? (cnt < 8 ? cnt : 8) : 1); ++i) key_dispatch(0, v, valid);
+            return false;
+        }
+        g_tui8_down = key;
+        key_dispatch(0, v, valid);
+        return false;
+    }
     if (!focus && len == 4u) {
         /* B0909-500-0920E and some B1003-500-0947B: the key alone, a 4-byte big-endian uint32. Rotary 13/14 once
            per detent; buttons and tilts {2, 8..12} once, on release or long press, with no press of their own;

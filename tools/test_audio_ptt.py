@@ -48,7 +48,6 @@ static unsigned iba_handle(){return 22;}
     'enum MediaStatus', 'static bool media_confirmed()') + section(
     'static bool media_confirmed()', '\n}') + '\n}\n' + section(
     'static bool ptt_resolve', 'static int ptt_hook') + r"""
-static void auto_sleep_seen() {}
 int main(int argc,char** argv){
     assert(audio_listed(128)==-1);
     g_audio_table_vptr=123;

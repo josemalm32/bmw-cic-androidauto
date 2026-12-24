@@ -1305,13 +1305,11 @@ static void media_verify() {
 #define AUDIO_CONN_MUTE 0x12
 #define RENEW_QUIET_MS  6000
 static volatile int g_renew_seen; static volatile long g_renew_at;
-static void auto_sleep_seen();
 static void audio_table_changed(void*, void*) {
     if (pthread_self() != g_iba_tid || !g_dsess_conn) return;
     unsigned state = 0;
     if (!g_renew_seen && audio_listed(g_dsess_conn, &state) == 1 && state && audio_listed(AUDIO_CONN_MUTE) == 1) {
         g_renew_seen = 1; alog("dsp audio: the CIC was about to sleep, our connection will be renewed");
-        auto_sleep_seen();
     }
     if (g_renew_seen) g_renew_at = mono_ms();
     if (g_media_status == MEDIA_UNKNOWN && audio_listed(g_dsess_conn) == 1) {
@@ -1501,12 +1499,16 @@ static int connect_ready() {
 static void auto_clear_marks() {
     unlink(AA_AUTO_MARK); unlink(AA_AUTO_RETRY);
 }
-/* The CIC goes to sleep during an automatic start (car opened for a moment): not an interrupted start. */
+/* The HMI thread must confirm that a start went well (aux_tick). Car 2026-12-24: HmiMain froze, the USB died with it,
+ * the session "ended" on our own thread and the mark was gone when the CIC restarted. */
+static volatile int g_auto_unmark;
+/* The CIC goes to sleep during an automatic start (car opened for a moment): not an interrupted start. Only from the
+ * CIC's power state: the mute in the connection table also shows up right before a freeze (same car, same day). */
 static void auto_sleep_seen() {
     if (g_auto_session && file_exists(AA_AUTO_MARK)) { auto_clear_marks(); alog("autoconnect: CIC going to sleep, start not counted as interrupted"); }
 }
 static void auto_end(int shown) {
-    if (g_auto_session) auto_clear_marks();
+    if (g_auto_session) g_auto_unmark = 1;
     g_auto_shown = shown;
     ++g_auto_ended;
 }
@@ -1515,6 +1517,7 @@ static bool connect_aa(bmw::PluginApp*, int);
 static volatile int g_clamp = -1, g_clamp_read = 0;
 static void clamp_read();
 static void aux_tick() {
+    if (g_auto_unmark) { g_auto_unmark = 0; auto_clear_marks(); }   /* before a new start sets its own mark */
     if (g_clamp_read) { g_clamp_read = 0; g_step = "ignition"; clamp_read(); }
     g_step = "connect";
     if (g_manual_go) {
@@ -1605,8 +1608,10 @@ struct AutoWatch {
                 if (file_exists(AA_AUTO_RETRY)) {
                     blocked = 1; alog("autoconnect paused: two interrupted starts"); return;
                 }
+                /* Sit this CIC start out, one more try at the next one: trying again at once restarted the CIC twice
+                 * in a row. A manual Connect lifts it. */
                 put_file(AA_AUTO_RETRY, "1"); unlink(AA_AUTO_MARK);
-                alog("autoconnect: retry after interrupted start");
+                blocked = 1; alog("autoconnect: last start was interrupted, only a manual Connect this time"); return;
             }
         }
         if (!file_exists(AA_USB_NODE)) { usb_up = 0; close(); return; }
@@ -1691,7 +1696,7 @@ static void* aux_thread(void*) {
         if (!d && shown_once) reclaim_armed = 1;
         if (!g_aa_polling) shown_once = reclaim_armed = 0;
         if (want || !d || !g_aa_polling) g_ptt_at = 0;
-        iba_queue((g_aux_job_connect || speech_needs_tick() || dsess_dirty() || g_dsess_reclaim) ? TASK_AUX : 0);
+        iba_queue((g_aux_job_connect || g_auto_unmark || speech_needs_tick() || dsess_dirty() || g_dsess_reclaim) ? TASK_AUX : 0);
         watch.poll((unsigned)mono_ms());
         job_watch();
     }
@@ -1983,7 +1988,7 @@ static void aa_poll_body() {
             picture = true; picture_ms = (unsigned)mono_ms();
         }
         if (picture && g_auto_session && picture_ms && (unsigned)mono_ms() - picture_ms >= 10000u) {
-            auto_clear_marks(); picture_ms = 0;
+            g_auto_unmark = 1; picture_ms = 0;
         }
         snap(g_aa_status(), st, sizeof st);
         if (!picture && (!patch_ok || (live_req && !g_live_disp && !auto_busy_control())))

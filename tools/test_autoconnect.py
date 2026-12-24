@@ -99,6 +99,21 @@ int main(){
     assert(g_aa_polling);g_aa_polling=0;
     g_auto_session=1;mark=1;auto_sleep_seen();assert(!mark);
     g_auto_session=0;mark=1;auto_sleep_seen();assert(mark);
+    /* HmiMain frozen: the session ends on our thread, the mark stays until the HMI thread runs again */
+    g_aux_job_connect=0;g_auto_session=1;mark=1;retry=0;auto_end(0);assert(mark);
+    aux_tick();assert(!mark && !g_auto_unmark);
+    /* CIC restarted by itself: no automatic start this time, one try the next time, then paused */
+    mark=1;token=11;g_aa_polling=0;run=0;w.init(now);
+    for(unsigned e=now+300000;now<e;){w.poll(now+=1000);aux_tick();}
+    assert(!run && w.blocked && !mark && retry);
+    w.init(now);
+    for(unsigned e=now+90000;now<e;){w.poll(now+=1000);aux_tick();}
+    assert(run==1 && mark && retry);
+    g_aa_polling=0;w.init(now);
+    for(unsigned e=now+300000;now<e;){w.poll(now+=1000);aux_tick();}
+    assert(run==1 && w.blocked);
+    /* a start that went well clears both */
+    auto_end(1);aux_tick();assert(!mark && !retry);
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

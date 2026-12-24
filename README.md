@@ -214,3 +214,7 @@ Apache-2.0).
 
 Not affiliated with BMW or Google. It installs a plugin in the CIC flash and uses internal
 CIC functions. Use at your own risk and never operate the screen while driving.
+
+## Community add-ons
+
+- [Videos](https://github.com/Kaminski-Lab/bmw-cic-videos) by Kaminski: plays your own videos from a USB stick on the CIC screen, built on AAPlugin (PolyForm Noncommercial). Tested on E70 LCI, HmiMain B1107-501-1121A.

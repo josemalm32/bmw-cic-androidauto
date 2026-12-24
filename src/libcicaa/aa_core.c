@@ -30,6 +30,7 @@
 #include "mbedtls/error.h"
 #include "aa_tls_rx.h"
 #include "aa_gcm_fast.h"
+#include "aa_night.h"
 
 enum { CH_CONTROL = 0, CH_INPUT = 1, CH_SENSOR = 2, CH_VIDEO = 3 };
 enum { F_FIRST = 1, F_LAST = 2, F_COMPLETE = 3, F_CONTROL = 4, F_ENC = 8 };
@@ -551,13 +552,72 @@ static int driver_right(void)
     while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
     return *p == 'r' || *p == 'R';
 }
+/* daynight.txt "sun": NIGHT_DATA(10) = day or night from the sun (aa_night.h), for Android Auto's "automatic"
+ * theme. Announced only with that file and with the CIC's clock set at the connection; otherwise the phone keeps
+ * deciding. Read at each connection. */
+#define NIGHT_CHECK_US 10000000ULL
+static struct { int on, val, tz, dst, have_pos; double lat, lon; unsigned long long next; } g_night;
+static int night_clock(long *utc)
+{
+    time_t now = time(0); struct tm tm;
+    if (!localtime_r(&now, &tm) || tm.tm_year + 1900 < 2025 || tm.tm_year + 1900 > 2060) return 0;
+    *utc = night_utc(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, g_night.tz, g_night.dst);
+    return 1;
+}
+/* 1 = the state changed. Until the first position: 50 north, in the middle of the time zone. */
+static int night_update(void)
+{
+    long utc; int v;
+    double lat = g_night.have_pos ? g_night.lat : 50.0, lon = g_night.have_pos ? g_night.lon : g_night.tz / 4.0;
+    if (!night_clock(&utc)) return 0;
+    v = night_from_sun(night_sun(utc, lat, lon), g_night.val);
+    if (v == g_night.val) return 0;
+    g_night.val = v;
+    return 1;
+}
+static void night_begin(aa_t *a)
+{
+    char b[24], *p = b; long utc; int m;
+    g_night.on = 0; g_night.val = -1; g_night.tz = 60; g_night.dst = 1;    /* the position stays known */
+    if (!read_small(AAP_DAYNIGHT_TXT, b, sizeof b)) return;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    if ((p[0] | 32) != 's' || (p[1] | 32) != 'u' || (p[2] | 32) != 'n') return;
+    p += 3;
+    while (*p == ' ' || *p == '\t') ++p;
+    if (*p == '-' || (*p >= '0' && *p <= '9')) {
+        m = atoi(p);
+        if (m >= -720 && m <= 840) g_night.tz = m;
+    }
+    if (strchr(p, 'f') || strchr(p, 'F')) g_night.dst = 0;
+    if (!night_clock(&utc)) { a->lg("DAYNIGHT not sent: the CIC's clock is not set"); return; }
+    night_update(); g_night.on = 1; g_night.next = mono_us() + NIGHT_CHECK_US;
+    a->lg("DAYNIGHT sun: %s at the start, UTC %02ld:%02ld (clock %d min ahead in winter%s)", g_night.val ? "night" : "day",
+          utc / 3600 % 24, utc / 60 % 60, g_night.tz, g_night.dst ? ", EU summer time" : "");
+}
+static void night_send(aa_t *a)
+{
+    pb_t ev, s;
+    memset(&ev, 0, sizeof ev); memset(&s, 0, sizeof s);
+    pb_u(&s, 1, g_night.val == 1);     /* NightModeData{1 is_night} */
+    pb_msg(&ev, 10, &s);
+    send_msg(a, CH_SENSOR, 0, SENSOR_EVENT, ev.b, ev.n);
+    a->lg("DAYNIGHT -> phone: %s (%s)", g_night.val == 1 ? "night" : "day", g_night.have_pos ? "sun at the CIC's position" : "no position yet");
+}
+/* From the main loop: at most one look every 10 s, one message per change. */
+static void night_tick(aa_t *a)
+{
+    if (!g_night.on || !a->vframes || mono_us() < g_night.next) return;
+    g_night.next = mono_us() + NIGHT_CHECK_US;
+    if (night_update()) night_send(a);
+}
 static int send_sd_response(aa_t *a)
 {
     pb_t sd, ch, sub, cfg, item;
     unsigned mw, mh, dpi; int vfile, rhd = driver_right();
     g_gps_off = gps_off();
+    night_begin(a);
     memset(&sd, 0, sizeof sd);
-    /* channel 2: sensor DRIVING_STATUS(13). NIGHT_DATA(10) is no longer announced: 1.0
+    /* channel 2: sensor DRIVING_STATUS(13). NIGHT_DATA(10) only with daynight.txt "sun": 1.0
        always reported "day", which overrides the phone's automatic day/night. Without the
        sensor the phone follows its own setting (automatic = by sunset). */
     memset(&ch, 0, sizeof ch); memset(&sub, 0, sizeof sub);
@@ -566,6 +626,7 @@ static int send_sd_response(aa_t *a)
        stays good in tunnels, car parks and street canyons) is forwarded from the plugin,
        see input_drain(). The phone uses it for navigation instead of its own GPS. */
     if (!g_gps_off) { memset(&item, 0, sizeof item); pb_u(&item, 1, 1); pb_msg(&sub, 1, &item); }
+    if (g_night.on) { memset(&item, 0, sizeof item); pb_u(&item, 1, 10); pb_msg(&sub, 1, &item); }
     pb_u(&ch, 1, CH_SENSOR); pb_msg(&ch, 2, &sub); pb_msg(&sd, 1, &ch);
     /* channel 3: video H.264 800x480, 30 fps (v19). Default: UI area 720x360 in the
        top-left corner (see aap_paths.h). video.txt overrides margins/dpi; then the UI is
@@ -627,6 +688,7 @@ static void send_sensor_events(aa_t *a)
     pb_msg(&ev, 13, &s);
     send_msg(a, CH_SENSOR, 0, SENSOR_EVENT, ev.b, ev.n);
     a->lg("AA tx sensor event (driving=parked)");
+    if (g_night.on) night_send(a);
 }
 
 /* One phone credit. Pace only here: the display acknowledges completed pictures immediately. */
@@ -830,6 +892,10 @@ static void input_events(aa_t *a)
             static unsigned gps_sent;
             int lat_e7 = (int)(((long long)code * 1800000000LL) >> 31);
             int lon_e7 = (int)(((long long)val * 1800000000LL) >> 31);
+            if (code || val) {         /* for daynight.txt "sun"; stays in the CIC, also with gps.txt "off" */
+                if (!g_night.have_pos) g_night.next = 0;
+                g_night.have_pos = 1; g_night.lat = lat_e7 / 1e7; g_night.lon = lon_e7 / 1e7;
+            }
             if (!a->vframes || g_gps_off) continue;
             memset(&ev, 0, sizeof ev); memset(&item, 0, sizeof item);
             ts = mono_us();
@@ -1131,6 +1197,7 @@ int aa_session(aa_transport_t *t, const aa_pki_t *pki, aa_log_fn lg, aa_status_f
         if (av_failed()) { snprintf(summary,sn,"V13 video backend failure (see log)"); break; }
         unsigned long long tick = mono_us();
         input_drain(a);
+        night_tick(a);
         if (a->tx_failed) break;
         if (mono_us() - tick >= 150000ULL)
             lg("AA slow input/poll %lu ms", (unsigned long)((mono_us()-tick)/1000ULL));

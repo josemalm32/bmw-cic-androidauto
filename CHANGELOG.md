@@ -6,6 +6,8 @@
 
 - **HmiMain B1107-501-1123O (Build 38) profile.**
 - **`dra300_packs.txt` on the stick** is installed like the other settings (AA Audio latency).
+- **`daynight.txt` with `sun`**: the CIC tells the phone when it is dark, from the sun's height at
+  the car's position, so Android Auto's automatic theme switches. Without the file nothing changes.
 - **`INSTALL:` line** at the end of `AAINSTALL.TXT`: `OK`, or the step that stopped it.
 
 ### Fixes

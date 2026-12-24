@@ -525,14 +525,14 @@ flush
 backups 0 || echo WARNING_BACKUP_CLEANUP
 rmdir "$PREV" 2>/dev/null
 # Optional settings from the stick root (keymap.txt, vlead_ms.txt,
-# video.txt, driver.txt, gps.txt, dra300_ms.txt, dra300_packs.txt, maxfps.txt (video ACK pacing, 5..60, 0 off), any letter case).
+# video.txt, driver.txt, gps.txt, daynight.txt, dra300_ms.txt, dra300_packs.txt, maxfps.txt (video ACK pacing, 5..60, 0 off), any letter case).
 # File on the stick -> installed; not on the stick (or first word "default") -> the
 # copy on the CIC is removed and the built-in default applies.
 # Settings are read at each AA start: they never trigger a reboot.
 # A stick pulled out early must take nothing off the car (as the CarPlay port): every file then
 # looks "not on the stick". Removals only while the stick's payload is still there.
 stick_here() { [ -f "$PAY/AAPlugin.so" ] && [ -f "$PAY/AAPlugin.xml" ]; }
-for N in keymap vlead_ms video driver gps dra300_ms dra300_packs maxfps; do
+for N in keymap vlead_ms video driver gps daynight dra300_ms dra300_packs maxfps; do
  stick_here || { echo "STICK_GONE: settings left as they are"; break; }
  typeset -u U=$N
  F=

@@ -151,6 +151,7 @@ as its first word, to go back to the built-in value.
 | `video.txt` | `margin_w margin_h [dpi]` asked from the phone | built-in |
 | `driver.txt` | `right` for right-hand drive | `left` |
 | `gps.txt` | `off`: the phone uses its own GPS | on |
+| `daynight.txt` | `sun`: the CIC tells the phone day or night, from the sun at the car's position. `sun 0`: clock 0 minutes ahead of UTC in winter (60 without a number); add `fixed` where EU summer time does not apply | the phone decides |
 | `connector.txt` | MOST connector id for the menu entry (digits, e.g. `0`, `124`, `137`) | by build |
 
 ## Reporting a problem

@@ -63,4 +63,7 @@
 #define AAP_HMI_PROFILE AAP_DIR "/hmi_profile.txt"  /* written by the plugin: HmiMain profile name or UNKNOWN */
 #define AAP_DRIVER_TXT AAP_DIR "/driver.txt"        /* "left" (default) or "right": driver seat */
 #define AAP_GPS_TXT   AAP_DIR "/gps.txt"            /* "off": do not send the CIC position to the phone */
+/* "sun [N [fixed]]": tell the phone day or night from the sun at the CIC's position. N = minutes ahead of UTC in
+ * winter (60 without it), with EU summer time unless "fixed" follows. No file: the phone decides, as before. */
+#define AAP_DAYNIGHT_TXT AAP_DIR "/daynight.txt"
 #endif

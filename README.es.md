@@ -212,6 +212,9 @@ ajuste. El plugin nunca los crea.
   derecha); por defecto izquierda.
 * `gps.txt`: `off` deja de mandar la posición del CIC al móvil (usa su propio GPS).
   Por defecto activado: la navegación sigue la posición del coche (navegación a estima).
+* `daynight.txt`: `sun` avisa al móvil de si es de día o de noche, según el sol en la posición
+  del coche. `sun 0`: reloj 0 minutos por delante de UTC en invierno (60 sin número); añade
+  `fixed` donde no rige el horario de verano de la UE. Sin el archivo decide el móvil.
 * `vlead_ms.txt`: margen de vídeo en ms (por defecto 50; más alto, menos cortes
   y más retraso). **Experimental:** `nopts` o `pts-1` manda el vídeo sin marca de
   tiempo cuando el reloj del DSP ya corre: cada frame se muestra en cuanto se

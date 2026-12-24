@@ -25,7 +25,8 @@
   tries once more after that and pauses if it happens again. A start only counts as good once the CIC's screen
   answers.
 - **Menu entry on the 2009 CICs** (B1003-500-0947B, B0909-500-0920E): the installer
-  picks the MOST connector id by build (124 / 137). `connector.txt` still wins.
+  picks the MOST connector id by build (124 / 136). `connector.txt` still wins. An AA with 137, the id of CarPlay, moves to 136:
+  delete a `connector.txt` with `137` from the stick.
 - **iDrive dead when AA started during the PDC / camera view**: the AA page is opened
   again after the view.
 - **MENU during the PDC / camera view** no longer loops between the menu and AA: AA

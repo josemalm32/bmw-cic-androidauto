@@ -369,7 +369,8 @@ fi
 prog "70 INSTALLING PLUGIN"
 # MOST connector id of the plugin manifest (payload: 0). The 2009 HmiMains (B1003-500-0947B Build 51,
 # B0909-500-0920E Build 84) load the plugin with 0 but make no menu entry ("Application had no valid
-# id."), so "loaded" says nothing there: they get a non-zero id, 124 or 137 (cars, issues 42, 95, 130).
+# id."), so "loaded" says nothing there: they get a non-zero id, 124 or 136 (cars, issues 42, 95, 130, with
+# 124 and 137). Every app needs its own: CarPlay has 137 on every build and CFW 138 to 154 on the 2009 ones.
 # Order: connector.txt in the stick root, else the build's id, else the id this installer found working
 # before ($AUTO), else the payload's.
 # $AUTO holds "<id> <state>": ok, try:<id before> (the other id is on test), gave_up (neither loaded).
@@ -416,14 +417,14 @@ case "$AID" in ''|*[!0-9]*) AID=; AST=;; esac
 BID=
 case "$HP" in
  B1003-500-0947B*) BID=124;;
- B0909-500-0920E*) BID=137;;
+ B0909-500-0920E*) BID=136;;
  ''|UNKNOWN*) [ "$DSPSIZE" = 2026684 ] && BID=124;;
 esac
 if [ -z "$CN_SRC" ] && [ -n "$BID" ]; then
  CN=$BID; CN_SRC=build
  # a non-zero id already on the flash stays (an earlier connector.txt), but the 124 of a first install
- # gives way to the build's own once the profile is known
- if manifest_id "$TARGET/AAPlugin.manifest" && [ "$MI" != 0 ] && [ "$MI" != 124 ]; then CN=$MI; fi
+ # gives way to the build's own once the profile is known, and so does 137, which is CarPlay's
+ if manifest_id "$TARGET/AAPlugin.manifest" && [ "$MI" != 0 ] && [ "$MI" != 124 ] && [ "$MI" != 137 ]; then CN=$MI; fi
 fi
 if [ -z "$CN_SRC" ] && [ -n "$AID" ]; then CN=$AID; CN_SRC=auto; fi
 [ -n "$CN" ] && { set_id "$CN"; echo "CONNECTOR $CN ($CN_SRC)"; }

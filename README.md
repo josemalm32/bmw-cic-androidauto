@@ -156,7 +156,7 @@ as its first word, to go back to the built-in value.
 | `video.txt` | `margin_w margin_h [dpi]` asked from the phone | built-in |
 | `driver.txt` | `right` for right-hand drive | `left` |
 | `gps.txt` | `off`: the phone uses its own GPS | on |
-| `connector.txt` | MOST connector id for the menu entry (digits, e.g. `0`, `124`, `137`) | by build |
+| `connector.txt` | MOST connector id for the menu entry (digits, e.g. `0`, `124`, `136`; CarPlay has `137`) | by build |
 
 ## Reporting a problem
 

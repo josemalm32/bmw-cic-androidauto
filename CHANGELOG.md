@@ -24,6 +24,7 @@
 - **CIC that restarted during an automatic start**: Autoconnect stays off for the next CIC start (Connect works),
   tries once more after that and pauses if it happens again. A start only counts as good once the CIC's screen
   answers.
+- **iDrive on the 2010 CICs** (B1009): the keys arrive in an 8-byte parcel, now read.
 - **Menu entry on the 2009 CICs** (B1003-500-0947B, B0909-500-0920E): the installer
   picks the MOST connector id by build (124 / 136). `connector.txt` still wins. An AA with 137, the id of CarPlay, moves to 136:
   delete a `connector.txt` with `137` from the stick.

@@ -71,19 +71,36 @@ int main(){
     k4[3]=72; calls=0; onLegacyAction(0,p4); assert(!calls);            /* skip event: not ours */
     k4[2]=1; k4[3]=10; calls=0; onLegacyAction(0,p4); assert(!calls);   /* 0x10a: out of range */
     bmw::Parcel f4={4,k4}; calls=0; onLegacyFocus(0,f4); assert(!calls); /* a 4-byte focus parcel is no key */
-    /* B1009 (1019C / 1023C Build 107, #159): [u16 action][u16 detents][u16 key][u8 released][u8 long] */
-    unsigned char k8[]={0,211,0,0,0,14,0,0}; bmw::Parcel p8={8,k8};
-    expected=14; calls=0; onLegacyAction(0,p8); assert(calls==1);
-    k8[3]=3; calls=0; onLegacyAction(0,p8); assert(calls==3); k8[3]=0;             /* 3 detents */
-    expected=13; k8[5]=13; calls=0; onLegacyAction(0,p8); assert(calls==1);
-    expected=9; k8[5]=9; g_keymap[9]=109; calls=0;
-    onLegacyAction(0,p8); assert(calls==1);                                            /* press */
-    k8[7]=255; onLegacyAction(0,p8); assert(calls==1); k8[7]=0;                        /* long notice */
-    k8[6]=255; onLegacyAction(0,p8); assert(calls==2);                                 /* release */
-    onLegacyAction(0,p8); assert(calls==2); k8[6]=0;                                   /* stray release */
-    k8[1]=112; calls=0; onLegacyAction(0,p8); assert(!calls); k8[1]=211;               /* other action */
-    k8[6]=7; onLegacyAction(0,p8); assert(!calls); k8[6]=0;                            /* bad flag */
-    k8[5]=72; onLegacyAction(0,p8); assert(!calls);                                    /* skip event */
+    /* B1009 (1019C / 1023C Build 107, #159): [u16 action][u8 long][u8 pressed][u16 detents][u16 key] */
+    { Tui8Key k; const unsigned char t[]={0,211,255,255,1,3,0,13};
+      assert(tui8_parse(t,&k)==TUI8_OK && k.action==211 && k.longpress && k.pressed && k.steps==259 && k.key==13); }
+    unsigned char k8[]={0,211,0,0,0,0,0,14}; bmw::Parcel p8={8,k8};
+    expected=14; calls=0; onLegacyAction(0,p8); assert(calls==1);                      /* rotary, 0 = 1 detent */
+    k8[5]=3; calls=0; onLegacyAction(0,p8); assert(calls==3); k8[5]=0;                 /* 3 detents */
+    expected=13; k8[7]=13; calls=0; onLegacyAction(0,p8); assert(calls==1);
+    k8[5]=200; calls=0; onLegacyAction(0,p8); assert(calls==8); k8[5]=0;               /* bounded */
+    const unsigned char btn[]={2,8,9,10,11,12};
+    for(unsigned i=0;i<sizeof btn;i++){
+        expected=k8[7]=btn[i]; g_keymap[expected]=100+expected; calls=0;
+        k8[3]=255; onLegacyAction(0,p8); assert(calls==1);                             /* press */
+        k8[3]=0; onLegacyAction(0,p8); assert(calls==2);                               /* release */
+        onLegacyAction(0,p8); assert(calls==2);                                        /* stray release */
+    }
+    expected=k8[7]=9; calls=0;
+    k8[3]=1; onLegacyAction(0,p8); assert(calls==1);                                   /* 1 is a true bool too */
+    k8[2]=255; k8[3]=255; onLegacyAction(0,p8); assert(calls==1); k8[2]=0;             /* long press: still down */
+    k8[3]=0; onLegacyAction(0,p8); assert(calls==2);                                   /* its release */
+    k8[3]=255; k8[1]=112; calls=0; onLegacyAction(0,p8); assert(!calls); k8[1]=211;    /* other action */
+    k8[3]=9; onLegacyAction(0,p8); assert(!calls); k8[3]=255;                          /* bad flags */
+    k8[2]=2; onLegacyAction(0,p8); assert(!calls); k8[2]=0;
+    k8[7]=72; onLegacyAction(0,p8); assert(!calls);                                    /* skip event */
+    k8[7]=9; k8[6]=1; onLegacyAction(0,p8); assert(!calls); k8[6]=0;                   /* key 0x109 */
+    { const unsigned char old[]={0,211,0,0,0,9,255,0}; Tui8Key k; assert(tui8_parse(old,&k)!=TUI8_OK); }
+    g_tui_slot=&slot; onLegacyAction(0,p8); assert(!calls); g_tui_slot=0;              /* 1019C: the hook has them */
+    g_live_user=0; g_focus_left=1; onLegacyAction(0,p8); assert(g_live_user && !g_focus_left && !calls);
+    k8[3]=0; onLegacyAction(0,p8); assert(!calls);                                     /* release of the key that resumed */
+    g_live_user=0; g_focus_left=1; onLegacyAction(0,p8); assert(!g_live_user && g_focus_left);  /* a release never resumes */
+    k8[7]=13; onLegacyAction(0,p8); assert(g_live_user && !g_focus_left && !calls);    /* a turn does */
     /* the CIC returns to the AA page with nothing on it: the plugin page, never AA by itself */
     g_live_disp=0; g_live_user=1; g_focus_left=0; proj=0; f[4]=255; g_boot_ready=1;       /* phone's Exit */
     g_main_pending=1; onLegacyFocus(0,focus); assert(!requested); g_main_pending=0;   /* plugin page still opening */

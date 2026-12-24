@@ -2797,6 +2797,22 @@ typedef const unsigned char* (*ParcelRaw)(const bmw::Parcel*);
 static ParcelSize parcel_size = 0;
 static ParcelRaw parcel_raw = 0;
 static unsigned g_tui8_down = 0;   /* B1009 8-byte parcels: button pressed and sent to the phone */
+/* B1009 (2010 framework, 1019C / 1023x) key parcel: CTerminalUIState::onKeyInputEvent's Map (11 key, 12 pressed,
+ * 13 long press) written in the order of its hash buckets, (id ror 4) % 17, so 13, 12, 11 (0x08ce78c4 in 1019C):
+ *   [u16 action] [u8 long press] [u8 pressed] [u16 detents] [u16 key], big-endian, a bool is 0 / 255.
+ * Pressed as on the C1A, whose onKeyInputEvent is the same code: every click there is 1 and then 0, ~130 ms later
+ * (car logs). Rotary 13/14: one event per move with pressed 0, detents 0 = 1. */
+struct Tui8Key { unsigned action, longpress, pressed, steps, key; };
+enum { TUI8_OK = 0, TUI8_ACTION, TUI8_FLAGS, TUI8_KEY };
+static int tui8_parse(const unsigned char* b, Tui8Key* k) {
+    k->action = (unsigned)b[0] << 8 | b[1];
+    k->longpress = b[2] != 0; k->pressed = b[3] != 0;
+    k->steps = (unsigned)b[4] << 8 | b[5]; if (!k->steps) k->steps = 1;
+    k->key = (unsigned)b[6] << 8 | b[7];
+    if (k->action != AA_KEYS) return TUI8_ACTION;
+    for (int i = 2; i < 4; ++i) if (b[i] > 1 && b[i] != 255) return TUI8_FLAGS;
+    return k->key == 2 || (k->key >= 8 && k->key <= 14) ? TUI8_OK : TUI8_KEY;
+}
 static void parcel_reader_init() {
     if (parcel_size && parcel_raw) return;
     for (int i = 0; i < 2; ++i) {
@@ -2814,41 +2830,37 @@ static bool onLegacyParcel(const bmw::Parcel& p, bool focus) {
     const unsigned len = parcel_size(&p);
     unsigned key = 0;
     if (!focus && len == 8u) {
-        /* B1009 (2010 framework, 1019C / 1023x): CTerminalUIState::onKeyInputEvent sends
-           [u16 action] [u16 detents] [u16 key] [u8 released] [u8 longpress], big-endian, flags 0/255.
-           Rotary 13/14: one event per move, detents 0 = 1. Buttons: a press and a release of their own. */
         const unsigned char* b = parcel_raw(&p);
         if (!b) return false;
-        const unsigned act = (unsigned)b[0] << 8 | b[1], cnt = (unsigned)b[2] << 8 | b[3];
-        key = (unsigned)b[4] << 8 | b[5];
+        Tui8Key k;
+        const int ok = tui8_parse(b, &k);
         static unsigned dumped = 0;
-        if (dumped < 40) {                                 /* raw bytes of the first parcels: flag layout check */
+        if (dumped < 40 || ok == TUI8_FLAGS) {             /* raw bytes: layout and press / release order check */
             static const char hx[] = "0123456789abcdef";
             char t[56]; unsigned n = put_str(t, 0, "TerminalUI 8-byte parcel ");
             for (int i = 0; i < 8; ++i) { t[n++] = hx[b[i] >> 4]; t[n++] = hx[b[i] & 15]; }
-            t[n] = 0; alog(t); ++dumped;
+            t[n] = 0; alog(t); if (dumped < 40) ++dumped;
         }
-        if (act != AA_KEYS) {
-            alog_val("TerminalUI ignored 8-byte parcel, action", (int)act);
-            return false;
-        }
-        if (key != 2 && (key < 8 || key > 14)) { alog_val("TerminalUI ignored key", key); return false; }
+        key = k.key;
+        if (ok == TUI8_ACTION) { alog_val("TerminalUI ignored 8-byte parcel, action", (int)k.action); return false; }
+        if (ok == TUI8_FLAGS) { alog("TerminalUI ignored 8-byte parcel, flags"); return false; }
+        if (ok == TUI8_KEY) { alog_val("TerminalUI ignored key", key); return false; }
         const unsigned valid = (1u << 11) | (1u << 12);
         unsigned v[16] = {0};
         v[11] = key;
-        if (b[6]) {                                        /* release: only of a press the phone got */
+        if (key < 13 && !k.pressed) {                      /* release: only of a press the phone got */
             if (g_tui8_down != key) return false;
             g_tui8_down = 0;
             key_dispatch(0, v, valid);
             return false;
         }
-        if (b[7] && g_tui8_down == key) return false;      /* long-press notice of a key already down */
+        if (k.longpress && g_tui8_down == key) return false;   /* long-press notice of a key already down */
         v[12] = 1;
         if (g_focus_left && !g_live_user) { key_dispatch(0, v, valid); return false; }
         if (page_back()) return false;
         if (!g_live_disp || !g_live_user) return false;
         if (key >= 13) {
-            for (unsigned i = 0; i < (cnt ? (cnt < 8 ? cnt : 8) : 1); ++i) key_dispatch(0, v, valid);
+            for (unsigned i = 0; i < (k.steps < 8 ? k.steps : 8); ++i) key_dispatch(0, v, valid);
             return false;
         }
         g_tui8_down = key;

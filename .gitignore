@@ -5,3 +5,10 @@ __pycache__/
 AAHU.CRT
 AAHU.KEY
 certs/
+
+# Files from the car, never committed: fs0.img (AADUMP/) holds the VIN and owner data, HmiMain and the DSP image are
+# BMW software. Brackets: a FAT stick can give short names in capitals (FS0.IMG).
+[Ff][Ss]0.[Ii][Mm][Gg]*
+AADUMP/
+HmiMain
+dvd_dm642*.bin

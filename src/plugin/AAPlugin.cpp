@@ -203,6 +203,7 @@ static volatile int g_aa_polling = 0;
 /* HMI owns the join handle across reconnects. A finished poll still needs a join. */
 static int g_poll_tid, g_poll_joinable;
 static volatile int g_poll_quit;
+static volatile int g_park_lost = 0;   /* auto_tick -> poll thread: cicaalive ended while AA was hidden */
 static int poll_join() {
     if (!g_poll_joinable) return 1;
     int rc = pthread_join(g_poll_tid, 0);
@@ -1663,6 +1664,17 @@ static void auto_tick(bmw::PluginApp* app) {
     cam_tick();
     aal1_tick();
     menu_hold(mono_ms());
+    /* cicaalive ended while AA was hidden: no picture is left to show again, and showing it again opened AA's page
+       empty with the menu hidden until the session ended. The park is forgotten instead, and the poll thread starts
+       the display anew when AA is opened. A close that was not confirmed (AUTO_BLOCKED: a camera view held it past
+       20 s) is tried again first, the new start waits for it. A plugin page asked for meanwhile opens once the close
+       is done. */
+    if (!g_auto_player.active() && !g_dsp_pid && (g_parked || g_park_want) && !g_park_drop) {
+        g_parked = 0; g_park_want = 0; g_park_lost = 1; unlink(AAP_PARK_FLAG);
+        if (g_opt_page) { g_opt_page = 0; g_main_pending = 1; }
+        if (g_auto_player.phase == AUTO_BLOCKED && !abort) g_auto_player.stop(b, now);
+        alog("fast switch: cicaalive ended while AA was hidden, display starts again when AA is opened");
+    }
     park_tick(app);
     pthread_mutex_lock(g_auto_mtx);
     /* Also keep ticking while the camera view is on (cam_tick() watches it) and while a
@@ -1834,6 +1846,9 @@ static void aa_poll_body() {
         for (int i = 0; i < 20 && !g_poll_quit; ++i) nanosleep(&delay, 0);
         if (g_poll_quit) break;
         if (!g_aa_busy()) break;
+        /* cicaalive ended while AA was hidden (auto_tick): this display request is over, once the worker that closed
+           it has ended (it would drop the next one). */
+        if (g_park_lost) { if (auto_busy_control()) continue; g_park_lost = 0; live_req = 0; }
         if (!picture && g_l1_shown && aal1_flips() != initial_flips) {
             picture = true; picture_ms = (unsigned)mono_ms();
         }
@@ -1904,6 +1919,9 @@ static bool connect_aa(bmw::PluginApp* app, int automatic) {
     if (g_aa_polling) {             /* AA running in background -> bring it back */
         g_live_user = 1;
         if (g_aa_proj && !g_aa_proj() && g_aa_project) g_aa_project();
+        /* The display ended while AA was hidden: the poll thread starts the new one once it has taken that back
+           (g_park_lost). Started here, its worker would hold the poll thread's passes back for the whole display. */
+        if (g_park_lost) return true;
         /* Start the display right here as well: if the poll thread's earlier request was
            dropped (worker still closing after a quick OPTION -> Connect), pressing Connect
            again now always brings AA back. auto_request() ignores it while busy. */

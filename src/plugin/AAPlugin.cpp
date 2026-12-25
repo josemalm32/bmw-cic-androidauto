@@ -523,12 +523,13 @@ static unsigned iba_handle() {
 static int g_dsp_pid = 0;
 /* cicaalive exit 3: the DSP is left stuck (buffer never returned and the in-process reboot failed or was
  * used, or stream 0x20 still held after 20 tries). dev-dspipc keeps that channel until the DSP reboots, so
- * every later session of this boot would fail the same way: the next dsp_patch_ensure reboots it first. */
+ * every later display start of this boot would fail the same way: the next dsp_patch_ensure reboots it first. */
 static volatile int g_dsp_stale = 0;
+static volatile int g_start_ask = 0;   /* HMI thread -> poll thread: Connect while the DSP waits for its reboot */
 static void live_exit_seen(int st) {
     if (st != (3 << 8)) return;   /* wait status of exit(3) */
     g_dsp_stale = 1;
-    alog("dsp.stuck: cicaalive left the DSP stuck, the next session reboots it");
+    alog("dsp.stuck: cicaalive left the DSP stuck, the next display start reboots it");
 }
 static int g_dsp_attempted = 0;
 static void put_file(const char* path, const char* text) {
@@ -570,7 +571,7 @@ static int live_reap() {
     int st = 0; int r = waitpid(g_dsp_pid, &st, WNOHANG);
     int error = r < 0 ? errno : 0;
     if (r < 0 && error != ECHILD) return 0;
-    if (r == g_dsp_pid || r < 0) { g_dsp_pid = 0; alog_val("cicaalive exit status", st); if (r == g_dsp_pid) live_exit_seen(st); return 1; }
+    if (r == g_dsp_pid || r < 0) { g_dsp_pid = 0; alog_val("cicaalive exit status", st); if (r > 0) live_exit_seen(st); return 1; }
     return 0;
 }
 /* The HMI menu (cid 256) sits above the video layer (cid 28): give the logical layer
@@ -1644,7 +1645,7 @@ struct NativeBackend {
         int st = 0; int r = waitpid(g_dsp_pid, &st, WNOHANG); int error = r < 0 ? errno : 0;
         if (r == 0) return 0;
         if (r < 0 && error != ECHILD) return 0;
-        g_dsp_pid = 0; alog_val("cicaalive exit", st);
+        g_dsp_pid = 0; alog_val("cicaalive exit", st); if (r > 0) live_exit_seen(st);
         return r < 0 || st != 0 ? 2 : 1;
     }
 };
@@ -1753,14 +1754,14 @@ static int dsp_patch_ensure() {
     if (g_patch_pid > 0) patch_wait(0);
     if (g_poll_quit || g_patch_pid > 0) return 0;
     if (g_dsp_stale) {   /* one try per stuck exit; not linked (5): "on" below links and reboots anyway */
-        g_dsp_stale = 0;
         g_patch_pid = spawnl(P_NOWAIT, AAP_DSPLOAD, AAP_DSPLOAD, "reboot", AAP_DSP_IMG, (char*)0);
         if (g_patch_pid > 0) {
             int st = patch_wait(400);
+            g_dsp_stale = 0;   /* not before: until then Connect leaves the display start to the poll thread */
             alog_val("dsp.stuck: DSP reboot status", st);
             if (st == 0) return 1;
             if (g_poll_quit || g_patch_pid > 0) return 0;
-        } else alog("dsp.stuck: reboot spawn failed");
+        } else { g_dsp_stale = 0; alog("dsp.stuck: reboot spawn failed"); }
     }
     g_patch_pid = spawnl(P_NOWAIT, AAP_DSPLOAD, AAP_DSPLOAD, "linked", AAP_DSP_IMG, (char*)0);
     if (g_patch_pid > 0 && patch_wait(40) == 0) { alog("DSP patch already linked"); return 1; }
@@ -1822,7 +1823,7 @@ static void aa_poll_body() {
     bmw::PluginApp* app = g_app;
     char st[96];
     int live_req = 0;
-    g_live_user = 1; keymap_load();
+    g_live_user = 1; g_start_ask = 0; keymap_load();
     if (g_auto_session && g_recover_hidden) { g_live_user = 0; g_focus_left = 1; }   /* reconnect in the background */
     alog("=== AA session ===");
     show_step(app, "Waiting for phone 20%");
@@ -1849,9 +1850,20 @@ static void aa_poll_body() {
             g_cam_resume = 0; g_live_user = 1; g_focus_left = 0; alog("camera guard: AA display started again");
         }
         int want = g_live_user && proj;
+        /* Connect with the DSP left stuck (connect_aa): a request whose display failed is made again below. */
+        if (g_start_ask) {
+            g_start_ask = 0;
+            if (g_dsp_stale && want && live_req && !g_park_want && !g_live_disp) {
+                live_req = 0; alog("Connect with the DSP left stuck -> reboot it, then start the display");
+            }
+        }
         if (want && live_req && g_park_want) {                 /* fast switch: back */
             g_park_want = 0; alog("AA video -> show again (fast switch)"); auto_request(0);
-        } else if (want && !live_req && live_video_ready()) {
+        } else if (want && !live_req && live_video_ready() && !(g_dsp_stale && (auto_busy_control() || g_l1_shown))) {
+            /* Left stuck earlier in this session: rebooted once the last display has closed (a start asked for
+               during the close would be dropped, and the reboot would run under it). */
+            if (g_dsp_stale) dsp_patch_ensure();
+            if (g_poll_quit) break;   /* unloading during the reboot: no display start */
             live_req = 1; alog("AA video -> start display"); auto_request(1);
         } else if (!want && live_req && proj && !g_park_want && g_live_disp) {
             g_park_want = 1; alog("user left AA -> hide only (fast switch)"); auto_request(0);
@@ -1906,8 +1918,12 @@ static bool connect_aa(bmw::PluginApp* app, int automatic) {
         if (g_aa_proj && !g_aa_proj() && g_aa_project) g_aa_project();
         /* Start the display right here as well: if the poll thread's earlier request was
            dropped (worker still closing after a quick OPTION -> Connect), pressing Connect
-           again now always brings AA back. auto_request() ignores it while busy. */
-        if (!g_live_disp && live_video_ready()) auto_request(1);
+           again now always brings AA back. auto_request() ignores it while busy. With the DSP
+           left stuck the poll thread asks for it, after the reboot. */
+        if (!g_live_disp && live_video_ready()) {
+            if (g_dsp_stale) g_start_ask = 1;
+            else auto_request(1);
+        }
         return true;
     }
     if (auto_busy_control() || g_l1_shown) {

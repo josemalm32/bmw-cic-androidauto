@@ -265,17 +265,44 @@ static int dsp_reboot(void)
     return rc == EOK ? 0 : 3;
 }
 
+/* read()/write() on QNX may transfer fewer bytes than asked (seen on EFS_RO
+   at boot, issue #32): loop until done. Returns bytes done, or -1 on error. */
+static long read_full(int fd, void *buf, long n)
+{
+    long done = 0; int r;
+    while (done < n) {
+        r = read(fd, (char *)buf + done, n - done);
+        if (r < 0) { if (errno == EINTR) continue; return -1; }
+        if (r == 0) break;
+        done += r;
+    }
+    return done;
+}
+
+static long write_full(int fd, const void *buf, long n)
+{
+    long done = 0; int r;
+    while (done < n) {
+        r = write(fd, (const char *)buf + done, n - done);
+        if (r < 0) { if (errno == EINTR) continue; return -1; }
+        if (r == 0) break;
+        done += r;
+    }
+    return done;
+}
+
 /* 0 if identical */
 static int same(const char *a, const char *b)
 {
     static unsigned char x[4096], y[4096];
-    int fa = open(a, O_RDONLY), fb = open(b, O_RDONLY), na, nb, r = 1;
+    int fa = open(a, O_RDONLY), fb = open(b, O_RDONLY), r = 1;
+    long na, nb;
     if (fa >= 0 && fb >= 0) {
         for (;;) {
-            na = read(fa, x, sizeof x); nb = read(fb, y, sizeof y);
+            na = read_full(fa, x, sizeof x); nb = read_full(fb, y, sizeof y);
             if (na != nb || na < 0) break;
             if (na == 0) { r = 0; break; }
-            if (memcmp(x, y, na)) break;
+            if (memcmp(x, y, (size_t)na)) break;
         }
     }
     if (fa >= 0) close(fa);
@@ -303,7 +330,7 @@ static unsigned char *read_all(const char *path, long *n, long extra)
     if (fd < 0) return NULL;
     *n = lseek(fd, 0, SEEK_END); lseek(fd, 0, SEEK_SET);
     if (*n < 0 || *n > MAX_IMG || !(d = malloc(*n + extra + 4))) { close(fd); *n = -2; return NULL; }
-    if (read(fd, d, *n) != *n) { close(fd); free(d); *n = -2; return NULL; }
+    if (read_full(fd, d, *n) != *n) { close(fd); free(d); *n = -2; return NULL; }
     close(fd);
     return d;
 }
@@ -516,7 +543,7 @@ static int patch(const char *out)
     unlink(out);
     {
         int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd < 0 || write(fd, img, n) != n) { printf("PATCH write %s failed err=%d\n", out, errno); if (fd >= 0) close(fd); unlink(out); free(img); return 1; }
+        if (fd < 0 || write_full(fd, img, n) != n) { printf("PATCH write %s failed err=%d\n", out, errno); if (fd >= 0) close(fd); unlink(out); free(img); return 1; }
         fsync(fd); close(fd); free(img);
     }
     printf("PATCH_OK %s\n", out);

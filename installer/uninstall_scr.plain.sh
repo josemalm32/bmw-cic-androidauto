@@ -11,7 +11,18 @@
 # Report: AAUNINSTALL.TXT on the stick. Nothing else on the CIC is touched.
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
 export PATH
+if ! type rmdir >/dev/null 2>&1; then
+ rmdir() {
+  for RD in "$@"; do
+   for RF in "$RD"/* "$RD"/.[!.]*; do [ -e "$RF" ] && { echo "rmdir: $RD: not empty"; return 1; }; done
+   rm -r "$RD" || return 1
+  done
+ }
+fi
 USB=/fs/usb0
+for C in "${0%/*}" /fs/usb0 /fs/usb1 /fs/usb2 /mnt/usb0 /mnt/usb1 /fs/umass0 /fs/umass1 /mnt/umass0 /mnt/umass1; do
+ [ -d "$C/AAPUNINST" ] && { USB=$C; break; }
+done
 MARK="$USB/AAPUNINST"
 LOG="$USB/AAUNINSTALL.TXT"
 DIR=/mnt/hbdebug/aap
@@ -21,7 +32,15 @@ V=/tmp/aap_dspload
 echo "AAPlugin uninstaller @VERSION@" > "$LOG" || exit 80
 exec >> "$LOG" 2>&1
 flush() { /bin/sync 2>/dev/null; sync 2>/dev/null; }
-trap 'flush' EXIT
+RW=0
+flash_ro() {
+ [ "$RW" = 1 ] || return 0
+ flush
+ mount -ur /mnt/EFS_RO || mount -u -r /dev/fs0p3 /mnt/EFS_RO || echo REMOUNT_RO_FAIL
+ RW=0
+}
+trap 'trap "" HUP INT TERM; flash_ro; flush' EXIT
+trap 'exit 89' HUP INT TERM
 date 2>/dev/null
 CHANGED=0
 
@@ -43,9 +62,10 @@ flush
 if [ -d "$TARGET" ]; then
  ls -l "$TARGET"
  mount -uw /mnt/EFS_RO || mount -u -w /dev/fs0p3 /mnt/EFS_RO || { echo REMOUNT_RW_FAIL; flush; exit 85; }
+ RW=1
  rm -f "$TARGET"/* "$TARGET"/.AAPlugin.* 2>/dev/null
  rmdir "$TARGET" && { echo "PLUGIN_REMOVED $TARGET"; CHANGED=1; } || echo "PLUGIN_REMOVE_FAILED $TARGET"
- flush; mount -ur /mnt/EFS_RO || mount -u -r /dev/fs0p3 /mnt/EFS_RO; flush
+ flash_ro; flush
 else
  echo "PLUGIN_NOT_PRESENT"
 fi

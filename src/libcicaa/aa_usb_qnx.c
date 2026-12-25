@@ -84,7 +84,7 @@ static int ctl(struct usbd_device *dev, struct usbd_pipe *p, int dir_in, int req
     _uint32 st = 0, got = 0;
     int rc;
     (void)dev;
-    if (!u || (len && !b)) return -100;
+    if (!u || (len && !b)) { if (b) usbd_free(b); if (u) usbd_free_urb(u); return -100; }
     if (!dir_in && len) memcpy(b, data, len);
     usbd_setup_vendor(u, dir_in ? URB_DIR_IN : URB_DIR_OUT, req, USB_TYPE_VENDOR | USB_RECIPIENT_DEVICE,
                       val, idx, b, len);
@@ -188,12 +188,33 @@ static int open_accessory(usbd_device_instance_t *in)
  * URB status 0x00000000 = in progress). Completion is signalled through the
  * callback; we wait on a condvar. IN keeps one URB outstanding across polls so
  * a timeout never aborts a transfer that may already carry data. */
-typedef struct { pthread_mutex_t m; pthread_cond_t c; volatile int done; } xw_t;
-static xw_t g_wout = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0};
-static xw_t g_win = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0};
+typedef struct { pthread_mutex_t m; pthread_cond_t c; volatile int done; clockid_t clk; int init; } xw_t;
+static xw_t g_wout = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, CLOCK_REALTIME, 0};
+static xw_t g_win = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, CLOCK_REALTIME, 0};
 static int g_in_pending = 0;
 static unsigned g_rem_off, g_rem_len;
 
+static void xw_init_locked(xw_t *w)
+{
+    pthread_condattr_t a;
+    if (w->init) return;
+    if (pthread_condattr_init(&a) == 0) {
+        if (pthread_condattr_setclock(&a, CLOCK_MONOTONIC) == 0) {
+            pthread_cond_destroy(&w->c);
+            if (pthread_cond_init(&w->c, &a) == 0) w->clk = CLOCK_MONOTONIC;
+            else pthread_cond_init(&w->c, 0);
+        }
+        pthread_condattr_destroy(&a);
+    }
+    w->init = 1;
+}
+static void xw_reset(xw_t *w)
+{
+    pthread_mutex_lock(&w->m);
+    xw_init_locked(w);
+    w->done = 0;
+    pthread_mutex_unlock(&w->m);
+}
 static void xfer_cb(struct usbd_urb *u, struct usbd_pipe *p, void *h)
 {
     xw_t *w = (xw_t *)h;
@@ -217,11 +238,12 @@ static int xw_wait(xw_t *w, int ms)
 {
     struct timespec ts;
     int r = 0;
-    clock_gettime(CLOCK_REALTIME, &ts);
+    pthread_mutex_lock(&w->m);
+    xw_init_locked(w);
+    clock_gettime(w->clk, &ts);
     ts.tv_sec += ms / 1000;
     ts.tv_nsec += (long)(ms % 1000) * 1000000L;
     if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-    pthread_mutex_lock(&w->m);
     if (w == &g_win && ms > 0 && ms <= 5) {
         while (!w->done && !input_wake && r == 0) r = pthread_cond_timedwait(&w->c, &w->m, &ts);
         input_wake = 0;
@@ -238,9 +260,9 @@ static int t_send(void *ctx, const unsigned char *b, int n)
     _uint32 st = 0, got = 0;
     int rc;
     (void)ctx;
-    if (n > 16384 + 64) return -1;
+    if (g_dead || n > 16384 + 64) return -1;
     memcpy(g_bout, b, n);
-    g_wout.done = 0;
+    xw_reset(&g_wout);
     usbd_setup_bulk(g_urb_out, URB_DIR_OUT, g_bout, n);
     rc = usbd_io(g_urb_out, g_pout, xfer_cb, &g_wout, USBD_TIME_INFINITY);
     if (rc) { LG("USB bulk out submit rc=%d", rc); return -1; }
@@ -270,8 +292,9 @@ static int t_send(void *ctx, const unsigned char *b, int n)
 static int post_in(void)
 {
     int rc;
+    if (g_dead) return -1;
     if (g_in_pending || g_rem_len) return 0;
-    g_win.done = 0;
+    xw_reset(&g_win);
     usbd_setup_bulk(g_urb_in, URB_DIR_IN | URB_SHORT_XFER_OK, g_bin, 16384);
     rc = usbd_io(g_urb_in, g_pin, xfer_cb, &g_win, USBD_TIME_INFINITY);
     if (rc) { LG("USB bulk in submit rc=%d", rc); return -1; }
@@ -284,6 +307,7 @@ static int t_recv(void *ctx, unsigned char *b, int n, int timeout_ms)
     _uint32 st = 0, got = 0;
     int live = timeout_ms > 0 && timeout_ms <= 5;
     (void)ctx;
+    if (g_dead) return -1;
     if (g_rem_len) {
         int k = (int)g_rem_len < n ? (int)g_rem_len : n;
         memcpy(b, g_bin + g_rem_off, k); g_rem_off += k; g_rem_len -= k;

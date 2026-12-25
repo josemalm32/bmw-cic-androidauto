@@ -478,7 +478,6 @@ int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
     int rc, s, switched = 0, start_failed = 0, asked_s = -1, asked_gen = 0, asks = 0;
     LG = lg;
     take_bus();   /* the autoconnect watcher's connection is closed here, never reused */
-    aa_iousb_learn();
     if (g_conn && dead_restart() != 0) return -1;
     memset(&cp, 0, sizeof cp);
     cp.vusb = USB_VERSION; cp.vusbd = USBD_VERSION;
@@ -490,6 +489,9 @@ int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
     if (usbd_hcd_info(g_conn, &hi) == 0)
         lg("USB hcd ctrl=%.8s caps=0x%x ndev=%d", hi.controller, (unsigned)hi.capabilities, hi.ndev);
     sleep(1);   /* let existing devices be reported (1 s is enough; was 2) */
+    /* Opens /proc/<pid>/as of every process, on the first session of a boot. Not earlier: the plugin starts dspload
+     * in the first moments of the session, and one of those starts failed during this walk (car 2026-12-25). */
+    aa_iousb_learn();
     for (s = 0; s < wait_s; ++s) {
         if (find_inst(1, &in)) {
             if (!switched && !start_failed && g_aa_unclean) {

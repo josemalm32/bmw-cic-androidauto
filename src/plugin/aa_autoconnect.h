@@ -4,10 +4,10 @@
  * monotonic millisecond wrap. No USB polling until the boot gate has opened. */
 struct AaAuto {
     unsigned start, sample, last_idle, quiet, since, last_end, failed_at;
-    int sampled, ready, device, cooling, failures, watch_errors, paused;
+    int sampled, ready, calm, device, cooling, failures, watch_errors, paused;
     void init(unsigned now) {
         start = sample = now; last_idle = quiet = since = last_end = failed_at = 0;
-        sampled = ready = device = cooling = failures = watch_errors = paused = 0;
+        sampled = ready = calm = device = cooling = failures = watch_errors = paused = 0;
     }
     bool boot(unsigned now, int idle_ms) {
         if (ready) return true;
@@ -20,7 +20,9 @@ struct AaAuto {
             quiet = 0;
         else quiet += elapsed;
         sampled = idle_ms >= 0;
-        /* 15 s of calm: 5 s can be the pause between two loading phases (car 2026-12-24, red screen right
+        /* A manual Connect goes on after 5 s of calm: 15 s made it wait more than a minute (car 2026-12-25). */
+        if (now - start >= 30000 && quiet >= 5000u) calm = 1;
+        /* Automatic start, 15 s of calm: 5 s can be the pause between two loading phases (car 2026-12-24, red screen right
          * after an automatic start). A CIC that is never that calm gets 5 s after two minutes. */
         if ((now - start >= 30000 && quiet >= (now - start < 120000 ? 15000u : 5000u)) ||
             (now - start >= 60000 && idle_ms < 0)) ready = 1;

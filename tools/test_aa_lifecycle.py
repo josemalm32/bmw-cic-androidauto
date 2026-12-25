@@ -27,7 +27,10 @@ static void alog_val(const char*,int) {}
 static int file_exists(const char*) { return 1; }
 static long mono_ms() { return now; }
 static int mock_join(int tid,void*) { assert(tid==8); ++joins; return join_error; }
-static int mock_spawn(int,const char*,...) { return 100 + ++launches; }
+static int refuse, unlinked;
+static int mock_spawn(int,const char*,...) { if(refuse){--refuse;errno=9;return -1;} return 100 + ++launches; }
+#define AAP_SD_ONLY "sd"
+#define unlink(x) (++unlinked)
 static int mock_wait(int pid,int* st,int flags) {
     assert(flags==WNOHANG && pid>0);
     if(outcome<0){errno=-outcome; return -1;}
@@ -69,7 +72,13 @@ int main() {
     /* stuck DSP: one "reboot" spawn, cleared; a failed reboot falls through to linked + on */
     g_dsp_stale=1;assert(dsp_patch_ensure() && launches==3 && !g_dsp_stale);
     g_dsp_stale=1;status=5<<8;assert(!dsp_patch_ensure() && launches==6 && !g_dsp_stale);
-    status=0;
+    /* dspload does not start: tried again; loading the image allows 720p again, "already linked" does not */
+    status=0;launches=unlinked=0;refuse=3;
+    assert(dsp_patch_ensure() && launches==1 && !refuse && !unlinked);
+    launches=0;refuse=8;
+    assert(dsp_patch_ensure() && launches==1 && unlinked==1);
+    launches=unlinked=0;refuse=16;
+    assert(!dsp_patch_ensure() && !launches && !refuse && !unlinked && g_patch_pid<=0); sleeps=1;
     g_patch_pid=120;outcome=0;quit_at=2;
     assert(patch_wait(400)==-1 && g_poll_quit && sleeps==2);
     g_poll_tid=8;g_poll_joinable=1;join_error=1;
@@ -130,7 +139,8 @@ static const char* status_mock() { return ""; } static const char* (*g_aa_status
 static int dsp_patch_ensure();
 """ + part("static volatile int g_dsp_stale", "static int g_dsp_attempted") + part("static int live_reap()", "/* The HMI menu") + \
 "struct Backend {" + part("    int helper_status()", "};\n/* The AA page must be") + "};" + r"""
-static int dsp_patch_ensure() { ev+=g_dsp_stale?'R':'l'; g_dsp_stale=0; return 1; }
+static int bad;                           /* dsp_patch_ensure calls that fail */
+static int dsp_patch_ensure() { ev+=g_dsp_stale?'R':'l'; g_dsp_stale=0; if(bad){--bad;return 0;} return 1; }
 static void aa_poll_body();
 """ + part("static void aa_poll_body() {", "\n}\n") + "\n}\n" + r"""
 static void run(int n,void (*f)(int)) { ev=""; tick=0; last=n; on_tick=f; g_live_disp=busy=g_l1_shown=0; g_dsp_stale=0; aa_poll_body(); }
@@ -146,6 +156,7 @@ static void leaves(int t) {               /* left AA, exit 3 at the stop, back i
     if(t==5) { g_live_disp=0; g_dsp_stale=1; g_park_want=0; }
     if(t==7) g_live_user=1;
 }
+static void asks(int t) { if(t==9) { assert(ev=="llllll" && g_patch_bad); g_start_ask=1; } }
 static void healthy(int t) { if(t==3) g_live_disp=0; if(t==4) g_start_ask=1; }
 int main() {
     Backend b;
@@ -157,7 +168,11 @@ int main() {
     run(10,dies); assert(ev=="lSRSX");
     run(4,healthy); assert(ev=="lSX");                    /* DSP not stuck: no reboot, connect_aa starts it itself */
     run(10,leaves); assert(ev.find('R')!=std::string::npos && ev.find("RS")!=std::string::npos);
-    g_live_user=0;
+    /* image not loaded: no display on BMW's own one; tried again, five times and after Connect */
+    bad=1; run(5,0); assert(ev=="llSX" && !g_patch_bad);
+    bad=100; run(12,0); assert(ev=="llllll" && g_patch_bad);
+    bad=7; run(14,asks); assert(ev=="llllllllSX" && !g_patch_bad);
+    bad=0; g_live_user=0;
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

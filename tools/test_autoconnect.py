@@ -13,7 +13,7 @@ namespace bmw { struct PluginApp {}; }
 static bmw::PluginApp app, *g_app=&app;
 typedef int (*fn_int)();
 static fn_int g_aa_busy;
-static volatile int g_boot_ready;
+static volatile int g_boot_ready, g_boot_calm;
 static int g_aux_job_connect,g_aa_polling,g_user_off,g_live_disp,g_l1_shown,g_aux_stop;
 static int g_recover_n,g_recover_hidden,usb=1,enabled=1,mark,retry,run,watch_calls,token,pressure;
 static unsigned now;
@@ -62,11 +62,21 @@ int main(){
     assert(!a.observe(46000,5,false) && !a.observe(60000,5,false));
     a.init(0);for(int i=0;i<3;i++){assert(a.can_watch(i*10000));a.observe(i*10000,-1,false);}
     assert(!a.can_watch(60000));
+    /* manual Connect: 5 s of calm, not before 30 s, kept once reached; automatic start still 15 s */
+    a.init(0);
+    for(unsigned t=1000;t<=29000;t+=1000){a.boot(t,t);assert(!a.calm);}
+    a.init(0);
+    for(unsigned t=1000;t<=40000;t+=1000)a.boot(t,1);
+    for(unsigned t=41000;t<=44000;t+=1000){a.boot(t,t-40000);assert(!a.calm);}
+    for(unsigned t=45000;t<=46000;t+=1000)assert(!a.boot(t,t-40000));
+    assert(a.calm);a.boot(47000,6000);assert(a.calm && !a.ready);
     AutoWatch w;w.init(0);pressure=1;token=1;
     for(now=1000;now<=30000;now+=1000)w.poll(now);
     assert(!watch_calls && !g_aux_job_connect);
     pressure=0;
+    g_manual_wait=1;
     for(;now<=44000;now+=1000)w.poll(now);
+    assert(g_boot_calm && !g_boot_ready && g_manual_go && !g_manual_wait);g_manual_go=0;
     assert(!watch_calls && !g_aux_job_connect);          /* 5 s of calm are not enough any more */
     for(;now<=50000;now+=1000)w.poll(now);
     assert(g_aux_job_connect);

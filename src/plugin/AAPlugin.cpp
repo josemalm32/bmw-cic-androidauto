@@ -229,6 +229,7 @@ static volatile int g_opt_page = 0;
 static volatile int g_main_pending = 0;
 static int g_parked = 0;                 /* AA hidden, decoder running (park_tick) */
 static volatile int g_boot_ready;         /* boot gate: the CIC has finished loading */
+static volatile int g_boot_calm;          /* the same for a manual Connect, which needs less calm */
 static void park_tick(bmw::PluginApp* app);
 static long g_live_disp_ms = 0;
 
@@ -545,7 +546,8 @@ static int g_dsp_pid = 0;
  * used, or stream 0x20 still held after 20 tries). dev-dspipc keeps that channel until the DSP reboots, so
  * every later display start of this boot would fail the same way: the next dsp_patch_ensure reboots it first. */
 static volatile int g_dsp_stale = 0;
-static volatile int g_start_ask = 0;   /* HMI thread -> poll thread: Connect pressed with the DSP left stuck */
+static volatile int g_start_ask = 0;   /* HMI thread -> poll thread: Connect pressed with the DSP not usable */
+static volatile int g_patch_bad = 0;   /* our DSP image is not loaded: BMW's own refuses the picture, no display start */
 static void live_exit_seen(int st) {
     if (st != (3 << 8)) return;   /* wait status of exit(3) */
     g_dsp_stale = 1;
@@ -1583,7 +1585,8 @@ struct AutoWatch {
                 alog("boot gate: CIC still busy, only a manual Connect may start");
         }
         g_boot_ready = state.ready || now - state.start >= AA_BOOT_MAX_MS;
-        if (g_manual_wait && g_boot_ready) {
+        if (!g_boot_calm && (state.calm || g_boot_ready)) { g_boot_calm = 1; alog("boot gate: manual Connect may start"); }
+        if (g_manual_wait && g_boot_calm) {
             g_manual_wait = 0; g_manual_go = 1; iba_queue(TASK_AUX);
         }
         if (reset != g_auto_reset) {
@@ -1900,11 +1903,23 @@ static int patch_wait(int ticks) {
     alog_val("DSP patch: stopped waiting for pid", g_patch_pid);
     return -1;
 }
+/* dspload with this argument, its pid or 0. A start can fail for a moment while another thread of HmiMain opens and
+ * closes files (car 2026-12-25: once, and the whole session ran on BMW's own DSP image): up to 8 tries in 2 s. */
+static int patch_spawn(const char* mode) {
+    for (int i = 0; i < 8 && !g_poll_quit; ++i) {
+        int pid = spawnl(P_NOWAIT, AAP_DSPLOAD, AAP_DSPLOAD, mode, AAP_DSP_IMG, (char*)0);
+        if (pid > 0) { if (i) alog_val("DSP patch: dspload started after failed tries", i); return pid; }
+        alog_val("DSP patch: spawn failed, errno", errno);
+        struct timespec t = {0, 50000000};
+        for (int k = 0; k < 5 && !g_poll_quit; ++k) nanosleep(&t, 0);
+    }
+    return 0;
+}
 static int dsp_patch_ensure() {
     if (g_patch_pid > 0) patch_wait(0);
     if (g_poll_quit || g_patch_pid > 0) return 0;
     if (g_dsp_stale) {   /* one try per stuck exit; not linked (5): "on" below links and reboots anyway */
-        g_patch_pid = spawnl(P_NOWAIT, AAP_DSPLOAD, AAP_DSPLOAD, "reboot", AAP_DSP_IMG, (char*)0);
+        g_patch_pid = patch_spawn("reboot");
         if (g_patch_pid > 0) {
             int st = patch_wait(400);
             g_dsp_stale = 0;   /* only now: during the reboot Connect must not start the display itself */
@@ -1913,14 +1928,16 @@ static int dsp_patch_ensure() {
             if (g_poll_quit || g_patch_pid > 0) return 0;
         } else { g_dsp_stale = 0; alog("dsp.stuck: reboot spawn failed"); }
     }
-    g_patch_pid = spawnl(P_NOWAIT, AAP_DSPLOAD, AAP_DSPLOAD, "linked", AAP_DSP_IMG, (char*)0);
+    g_patch_pid = patch_spawn("linked");
     if (g_patch_pid > 0 && patch_wait(40) == 0) { alog("DSP patch already linked"); return 1; }
     if (g_poll_quit || g_patch_pid > 0) return 0;
     if (!file_exists(AAP_DSP_IMG)) { alog("DSP image missing (reinstall)"); return 0; }
-    g_patch_pid = spawnl(P_NOWAIT, AAP_DSPLOAD, AAP_DSPLOAD, "on", AAP_DSP_IMG, (char*)0);
-    if (g_patch_pid <= 0) { alog("DSP patch: spawn failed"); return 0; }
+    g_patch_pid = patch_spawn("on");
+    if (g_patch_pid <= 0) { alog("DSP patch: not started, given up"); return 0; }
     int st = patch_wait(400);
     alog_val("DSP patch status", st);
+    /* Loaded only now: a "no picture in 720p" noted earlier in this boot was about BMW's own image. */
+    if (st == 0 && file_exists(AAP_SD_ONLY)) { unlink(AAP_SD_ONLY); alog("DSP patch loaded now: 720p allowed again"); }
     return st == 0;
 }
 static volatile unsigned* g_ring = 0;
@@ -1978,7 +1995,10 @@ static void aa_poll_body() {
     alog("=== AA session ===");
     show_step(app, "Waiting for phone 20%");
     const unsigned long initial_flips = aal1_flips(); /* cumulative across reconnects */
-    const int patch_ok = dsp_patch_ensure();
+    int patch_tries = 0;
+    g_patch_bad = 1;
+    int patch_ok = dsp_patch_ensure();
+    g_patch_bad = !patch_ok;
     bool picture = false; unsigned picture_ms = 0;
     while (app && !g_poll_quit) {
         struct timespec delay = {0, 50000000};
@@ -2001,17 +2021,24 @@ static void aa_poll_body() {
         }
         int want = g_live_user && proj;
         if (g_start_ask) {   /* Connect after a display that ended with the DSP stuck: ask for the display again */
-            g_start_ask = 0;
+            g_start_ask = 0; patch_tries = 0;
             if (g_dsp_stale && want && live_req && !g_park_want && !g_live_disp) {
                 live_req = 0; alog("Connect with the DSP left stuck -> reboot it, then start the display");
             }
         }
         if (want && live_req && g_park_want) {                 /* fast switch: back */
             g_park_want = 0; alog("AA video -> show again (fast switch)"); auto_request(0);
-        } else if (want && !live_req && live_video_ready() && !(g_dsp_stale && (auto_busy_control() || g_l1_shown))) {
-            /* Stuck DSP: rebooted once the last display is closed, never under it. */
-            if (g_dsp_stale) dsp_patch_ensure();
-            if (g_poll_quit) break;
+        } else if (want && !live_req && live_video_ready() && (patch_ok || patch_tries < 5) &&
+                   !((g_dsp_stale || !patch_ok) && (auto_busy_control() || g_l1_shown))) {
+            /* Stuck DSP: rebooted once the last display is closed, never under it. Image not loaded: tried again here,
+             * five times and at each Connect; without it no picture can come. */
+            if (g_dsp_stale || !patch_ok) {
+                ++patch_tries;
+                patch_ok = dsp_patch_ensure(); g_patch_bad = !patch_ok;
+                if (g_poll_quit) break;
+                if (!patch_ok) { alog_val("DSP image not loaded, display not started, try", patch_tries); continue; }
+                patch_tries = 0;
+            }
             live_req = 1; alog("AA video -> start display"); auto_request(1);
         } else if (!want && live_req && proj && !g_park_want && g_live_disp) {
             g_park_want = 1; alog("user left AA -> hide only (fast switch)"); auto_request(0);
@@ -2048,7 +2075,7 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
     g_aux_job_connect = 0; g_user_off = 0; g_recover_n = g_recover_hidden = 0;
     ++g_auto_reset; auto_clear_marks();
     bmw::PluginApp* app = static_cast<bmw::PluginApp*>(obj);
-    if (!g_aa_polling && !g_boot_ready && !g_manual_wait) {   /* 2nd press while waiting: start now */
+    if (!g_aa_polling && !g_boot_calm && !g_manual_wait) {   /* 2nd press while waiting: start now */
         g_manual_wait = 1; alog("manual Connect: waiting for the CIC to finish loading");
         show_step(app, "Waiting for the CIC...");
         return true;
@@ -2067,9 +2094,9 @@ static bool connect_aa(bmw::PluginApp* app, int automatic) {
         /* Start the display right here as well: if the poll thread's earlier request was
            dropped (worker still closing after a quick OPTION -> Connect), pressing Connect
            again now always brings AA back. auto_request() ignores it while busy. With the DSP
-           left stuck the poll thread starts it, after the reboot. */
+           left stuck or without our image the poll thread starts it, once that is solved. */
         if (!g_live_disp && live_video_ready()) {
-            if (g_dsp_stale) g_start_ask = 1;
+            if (g_dsp_stale || g_patch_bad) g_start_ask = 1;
             else auto_request(1);
         }
         return true;

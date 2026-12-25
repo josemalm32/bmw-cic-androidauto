@@ -21,6 +21,11 @@
 
 ### Fixes
 
+- **No picture, then 800x480, when the decoder was not loaded into the DSP**: starting `dspload` is tried again and
+  its error goes to `plugin.log`; the display waits for it, and 720p is allowed again once it is loaded. The search
+  for `io-usb` no longer runs at the same moment.
+- **Connect waited up to two minutes after the CIC started**: 5 s of calm are enough for it. Autoconnect still waits
+  for 15 s.
 - **No picture until Disconnect and Connect after the video DSP got stuck**: Connect, or opening AA again, reboots
   the DSP first.
 - **Less CPU while receiving**: the USB data is read through the processor's cache.

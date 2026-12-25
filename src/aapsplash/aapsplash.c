@@ -12,7 +12,7 @@
  * Client calls from the disassembly of the car library: 0 = OK; GetVfb fills
  * {uid, sid, alpha sid}; cids 0x200/0x201/0x210/0x211 are reserved.
  *
- * Usage: aapsplash [cid]   (default 300)
+ * Usage: aapsplash [cid [usb]]   (default 300 /fs/usb0)
  * Progress comes from /tmp/aap_progress, one line: "<pct> <text>"
  *   pct 0..100 -> bar; "ERR <text>" -> red error; "EXIT" -> quit now.
  * After 100 or ERR it stays HOLD_S seconds, then quits; hard limit MAX_S.
@@ -67,11 +67,16 @@ extern int lmgrUpdateVfb(int cid);
 extern int lmgrShowDisplayables(int *cids, int n, int display);
 
 #define PROGRESS "/tmp/aap_progress"
-#define LOGF "/fs/usb0/AASPLASH.TXT"
-#define PAYDIR "/fs/usb0/AAP"
+#define DEFAULT_USB "/fs/usb0"
 #define HOLD_S 8
 #define MAX_S 240
 #define PERIOD_US 200000
+
+static long mono_s(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t) == 0) return (long)t.tv_sec;
+    return (long)time(0);
+}
 
 #define C_BG 0x101418
 #define C_FG 0xffffff
@@ -195,7 +200,11 @@ static int read_progress(int *pct, int *err, char *msg, int n) {
 
 int main(int argc, char **argv) {
     int cid = argc >= 2 ? atoi(argv[1]) : 300;
-    FILE *log = fopen(LOGF, "w");
+    const char *usb = argc >= 3 && argv[2][0] ? argv[2] : DEFAULT_USB;
+    char logf[256], paydir[256];
+    snprintf(logf, sizeof logf, "%s/AASPLASH.TXT", usb);
+    snprintf(paydir, sizeof paydir, "%s/AAP", usb);
+    FILE *log = fopen(logf, "w");
 #define L(...) do { if (log) { fprintf(log, __VA_ARGS__); fflush(log); } } while (0)
     gf_dev_t dev; gf_display_t disp;
     gf_dev_info_t di; gf_display_info_t dpi;     memset(&di, 0, sizeof di); memset(&dpi, 0, sizeof dpi);
@@ -219,13 +228,13 @@ int main(int argc, char **argv) {
 
     int pct = -1, err = 0, shown = 0; char msg[64] = "PLEASE WAIT", last_msg[64] = "";
     int last_pct = -2, last_err = -1;
-    time_t start = time(0), done = 0;
+    long start = mono_s(), done = 0;
     for (;;) {
         int p = pct < 0 ? 0 : pct;
         if (read_progress(&p, &err, msg, sizeof msg) < 0) break;
-        if (access(PAYDIR, F_OK) != 0) { L("stick removed\n"); break; }   /* never leave the screen covered */
+        if (access(paydir, F_OK) != 0) { L("stick removed\n"); break; }   /* never leave the screen covered */
         pct = p;
-        time_t now = time(0);
+        long now = mono_s();
         if ((err || pct >= 100) && !done) done = now;
         if (!(err || pct >= 100)) done = 0;
         if ((done && now - done >= HOLD_S) || now - start >= MAX_S) break;

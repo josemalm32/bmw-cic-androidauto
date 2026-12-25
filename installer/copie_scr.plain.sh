@@ -86,7 +86,7 @@ trap 'exit 89' HUP INT TERM
 date 2>/dev/null
 prog "2 STARTING"
 if [ -f "$PAY/aapsplash" ]; then
- cp "$PAY/aapsplash" /tmp/aapsplash && chmod 755 /tmp/aapsplash && { LD_LIBRARY_PATH=/usr/lib:/lib:/lib/dll:/proc/boot:$LD_LIBRARY_PATH /tmp/aapsplash </dev/null >/dev/null 2>&1 & echo "SPLASH_STARTED"; }
+ cp "$PAY/aapsplash" /tmp/aapsplash && chmod 755 /tmp/aapsplash && { LD_LIBRARY_PATH=/usr/lib:/lib:/lib/dll:/proc/boot:$LD_LIBRARY_PATH /tmp/aapsplash 300 "$USB" </dev/null >/dev/null 2>&1 & echo "SPLASH_STARTED"; }
 fi
 
 # Verify the helper before using it for log and payload comparisons.
@@ -287,7 +287,7 @@ if [ -f "$CPLD/dspload" ] && cp "$CPLD/dspload" "$CV" && chmod 755 "$CV" && "$V"
  # only knows the stock image and its own blob record, so unlink first (car run 10: it saw our
  # aargb image, "unknown DSP image size 2896756", and picked the C13 blob).
  "$V" off || { echo DSP_RESET_FAILED; exit 83; }
- HDREADY=0
+ HDREADY=0; SB=
  if "$CV" image 2363004; then
   SB="$CPLD/h264blob_2363004.bin"; DSPMODEL=C1A; DSPSIZE=2363004
  elif "$CV" image 2356132-20100420; then   # dspload's name for the C13 image
@@ -298,39 +298,40 @@ if [ -f "$CPLD/dspload" ] && cp "$CPLD/dspload" "$CV" && chmod 755 "$CV" && "$V"
   SB="$CPLD/h264blob_2362232.bin"; DSPMODEL=2362232; DSPSIZE=2362232
  elif "$CV" image 2026684; then            # CIC 0947B (2009)
   SB="$CPLD/h264blob_2026684.bin"; DSPMODEL=2026684; DSPSIZE=2026684
- else
-  echo DSP_PATCH_FAILED_UNKNOWN_DSP_IMAGE; prog "ERR UNKNOWN DSP IMAGE"; flush; exit 83
  fi
- echo "CPR_BLOB_FILE $SB"
- if [ -f "$SB" ] && "$CV" blob "$SB"; then
-  inst "$SB" "$DIR/h264blob.bin" 644 || exit 83
-  "$CV" patch /tmp/aap_dsp.bin; RC=$?
-  # their image keeps the BMW size limits (720 px, 46 MBs): AA is 800 wide -> our word patches
-  [ "$RC" = 0 ] && { "$V" words /tmp/aap_dsp.bin || RC=7; }
-  # Only enable HD for an image explicitly listed by this package.
-  if [ "$RC" = 0 ] && [ -f "$CPLD/hd.on" ]; then
-   HDIMAGES=
-   read HDIMAGES < "$CPLD/hd.on"
-   case " $HDIMAGES " in
-    *" $DSPSIZE "*)
-     "$V" hdwords /tmp/aap_dsp.bin "$DSPMODEL"; HDRC=$?
-     case "$HDRC" in
-      0) HDREADY=1 ;;
-      1) echo "HD_WORDS_FAILED: SD only" ;;
-      *) RC=8 ;;
-     esac ;;
-   esac
-  fi
-  if [ "$RC" = 0 ]; then DSPP=cpr; echo "CPR_DSP_PATCHED"
-  # The user wants the CarPlay port's decoder: no silent fallback to libavc (it hid rc 7 for
-  # two days). Stop with an error on the splash; nothing of the DSP side changes.
-  else echo "CPR_DSP_PATCH_FAILED rc=$RC: STOPPED (no fallback to libavc)"; prog "ERR CPR DSP PATCH FAILED RC $RC"; flush; exit 87; fi
- else echo "CPR_BLOB_BAD: STOPPED (no fallback to libavc)"; prog "ERR CPR BLOB REFUSED"; flush; exit 87; fi
+ if [ -n "$SB" ]; then
+  echo "CPR_BLOB_FILE $SB"
+  if [ -f "$SB" ] && "$CV" blob "$SB"; then
+   inst "$SB" "$DIR/h264blob.bin" 644 || exit 83
+   "$CV" patch /tmp/aap_dsp.bin; RC=$?
+   # their image keeps the BMW size limits (720 px, 46 MBs): AA is 800 wide -> our word patches
+   [ "$RC" = 0 ] && { "$V" words /tmp/aap_dsp.bin || RC=7; }
+   # Only enable HD for an image explicitly listed by this package.
+   if [ "$RC" = 0 ] && [ -f "$CPLD/hd.on" ]; then
+    HDIMAGES=
+    read HDIMAGES < "$CPLD/hd.on"
+    case " $HDIMAGES " in
+     *" $DSPSIZE "*)
+      "$V" hdwords /tmp/aap_dsp.bin "$DSPMODEL"; HDRC=$?
+      case "$HDRC" in
+       0) HDREADY=1 ;;
+       1) echo "HD_WORDS_FAILED: SD only" ;;
+       *) RC=8 ;;
+      esac ;;
+    esac
+   fi
+   if [ "$RC" = 0 ]; then DSPP=cpr; echo "CPR_DSP_PATCHED"
+   # The user wants the CarPlay port's decoder: no silent fallback to libavc (it hid rc 7 for
+   # two days). Stop with an error on the splash; nothing of the DSP side changes.
+   else echo "CPR_DSP_PATCH_FAILED rc=$RC: STOPPED (no fallback to libavc)"; prog "ERR CPR DSP PATCH FAILED RC $RC"; flush; exit 87; fi
+  else echo "CPR_BLOB_BAD: STOPPED (no fallback to libavc)"; prog "ERR CPR BLOB REFUSED"; flush; exit 87; fi
+ fi
 else echo "CPR_DSP_MISSING: no cpldsp/ on the stick: STOPPED"; prog "ERR NO DSP DECODER ON THE STICK"; flush; exit 87; fi
 if [ -z "$DSPP" ]; then
  echo DSP_PATCH_FAILED_UNKNOWN_DSP_IMAGE
  prog "46 COPYING DSP IMAGE TO USB"
  dump /mnt/EFS_RO/DSP/DM642/dvd_dm642.bin dvd_dm642.bin 46 "COPYING DSP IMAGE"
+ prog "ERR UNKNOWN DSP IMAGE"
  flush; exit 83
 fi
 inst /tmp/aap_dsp.bin "$DIR/dvd_dm642_aa.bin" 644 || { flush; exit 83; }

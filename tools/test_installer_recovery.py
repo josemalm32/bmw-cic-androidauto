@@ -36,7 +36,7 @@ cp() {
 helper = """#!/bin/sh
 case "$1" in
  verify) cmp -s "$2" "$3";;
- image) [ "$2" = 2363004 ];;
+ image) [ "$FAIL" != unknown_dsp ] && [ "$2" = 2363004 ];;
  patch) [ "$FAIL" != dsp ] && echo image > "$2";;
  sysreboot) [ "$FAIL" != restart ] || exit 1
  rm -f dev/shmem/aap.reboot_pending dev/shmem/aap.runtime dev/shmem/aap.loaded
@@ -51,8 +51,9 @@ with tempfile.TemporaryDirectory() as tmp:
     hdd = base / "mnt/hbdebug/aap"
     flash = base / "mnt/EFS_RO/Hmi/data/ro/Plugins/AAP"
     alt = base / "mnt/hbuser/f30/ro/Plugins/AAP"
-    for folder in (pay/"cpldsp", hdd/"logs", flash, alt, base/"tmp", base/"dev/shmem"):
+    for folder in (pay/"cpldsp", hdd/"logs", flash, alt, base/"tmp", base/"dev/shmem", base/"mnt/EFS_RO/DSP/DM642"):
         folder.mkdir(parents=True)
+    (base/"mnt/EFS_RO/DSP/DM642/dvd_dm642.bin").write_text("stock_dsp")
     for name in ("dspload", "cpldsp/dspload"):
         (pay/name).write_bytes(helper.encode())
     for name in ("AAPlugin.so","libcicaa.so","libaahmi.so","aadsp","cicaalive","cpldsp/h264blob_2363004.bin"):
@@ -75,9 +76,12 @@ with tempfile.TemporaryDirectory() as tmp:
         assert r.returncode==rc,(fail,r.returncode,r.stderr,log[-1500:])
         print(fail or "install",rc,flush=True)
         return log
-    for fail, rc in (("space",86),("hdd",82),("dsp",87),("rw",85),("flash",86),("alt",86),("ro",86)):
+    for fail, rc in (("space",86),("hdd",82),("unknown_dsp",83),("dsp",87),("rw",85),("flash",86),("alt",86),("ro",86)):
         log = run(fail,rc)
         if fail == "space": assert "PLUGIN_NO_SPACE" in log
+        if fail == "unknown_dsp":
+            assert "DSP_PATCH_FAILED_UNKNOWN_DSP_IMAGE" in log
+            assert (usb/"AADUMP/dvd_dm642.bin").read_text() == "stock_dsp"
         assert not (hdd/"libaahmi.so").exists()
         assert "ROLLBACK_OK" in log or fail=="ro",log
         assert (hdd/"libcicaa.so").read_text()=="old"

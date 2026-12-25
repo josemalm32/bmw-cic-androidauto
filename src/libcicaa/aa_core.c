@@ -303,7 +303,7 @@ static int read_msg(aa_t *a, int timeout_ms)
 static int verify_any(void *p, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
 {
     aa_t *a = (aa_t *)p;
-    char subj[128];
+    char subj[128] = "";   /* dn_gets writes nothing for an empty subject */
     mbedtls_x509_dn_gets(subj, sizeof subj, &crt->subject);
     a->lg("AA phone cert depth=%d flags=0x%x subject=%s", depth, (unsigned)*flags, subj);
     *flags = 0;
@@ -920,7 +920,7 @@ int aa_session(aa_transport_t *t, const aa_pki_t *pki, aa_log_fn lg, aa_status_f
     if ((rc = mbedtls_ctr_drbg_seed(&rng, mbedtls_entropy_func, &ent, (const unsigned char *)"cicaa", 5))) { lg("AA drbg -0x%04x", -rc); goto out; }
     if ((rc = mbedtls_x509_crt_parse(&crt, pki->crt, pki->crt_len))) { mbedtls_strerror(rc, e, sizeof e); lg("AA HU cert parse -0x%04x %s", -rc, e); goto out; }
     if ((rc = mbedtls_pk_parse_key(&key, pki->key, pki->key_len, 0, 0, mbedtls_ctr_drbg_random, &rng))) { mbedtls_strerror(rc, e, sizeof e); lg("AA HU key parse -0x%04x %s", -rc, e); goto out; }
-    {   char subj[160]; mbedtls_x509_dn_gets(subj, sizeof subj, &crt.subject);
+    {   char subj[160] = ""; mbedtls_x509_dn_gets(subj, sizeof subj, &crt.subject);
         lg("AA HU cert (%s): %s", pki->origin, subj); }
     mbedtls_ssl_config_defaults(&cfg, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
     mbedtls_ssl_conf_min_tls_version(&cfg, MBEDTLS_SSL_VERSION_TLS1_2);

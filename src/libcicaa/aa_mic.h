@@ -168,15 +168,18 @@ static void *voice_thread(void *arg)
         if (w - rpos > ARING_CH) rpos = w - ARING_CH / 2;               /* fell behind */
         if (g_speech_want != 2) {                                       /* mic connection up: FABNavi inaudible */
             if (g_speech_want == 1) { rpos = w; g_play_rpos = rpos; }   /* drop the listening beep */
+            if (!g_play_run) break;
             usleep(10000); continue;
         }
         if (!voice_may_write()) {                                       /* 0x58 not granted (yet / any more) */
+            if (!g_play_run) break;
             g_play_prefill_ms = mic_ms(); usleep(10000); continue;
         }
         if (mic_ms() - g_voice_route_ms < VOICE_ROUTE_MS && !(g_voice_gate && mic_ms() - g_voice_conn_ms >= 100u)) {   /* settling */
+            if (!g_play_run) break;
             g_play_prefill_ms = mic_ms(); usleep(10000); continue;
         }
-        if (g_play_prefill && w - rpos < VOICE_PREFILL && g_aring->active[1] && mic_ms() - g_play_prefill_ms < 600) {
+        if (g_play_prefill && g_play_run && w - rpos < VOICE_PREFILL && g_aring->active[1] && mic_ms() - g_play_prefill_ms < 600) {
             usleep(10000); continue;
         }
         g_play_prefill = 0;

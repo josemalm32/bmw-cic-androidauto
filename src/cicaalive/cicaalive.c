@@ -86,6 +86,7 @@ static struct {
     int start_sent, pending, stream_exhausted, ack_timeout;
     int reboot_used, recovery; /* one reboot per player process, across AAC retries */
 } d = { 0, 0, 0, 0, {-1, 0, 0}, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER };
+static clockid_t d_cv_clk = CLOCK_REALTIME;
 
 /* v48d: DSP callbacks run on libdspipc's own threads (small stack, unknown size
  * semantics; writer_dm642 clamps size to 0xfe). Callback = copy <=256 bytes to a
@@ -258,7 +259,7 @@ static int dsp_start(void)
     cmd_u32("MuteTrigger", 0xa4, 0);
     if (send_cmd("Start", 0xe1, 0, 0)) return -1;
     d.start_sent = 1;
-    clock_gettime(CLOCK_REALTIME, &t); t.tv_sec += 2;
+    clock_gettime(d_cv_clk, &t); t.tv_sec += 2;
     pthread_mutex_lock(&d.mu);
     while (!d.started) if (pthread_cond_timedwait(&d.cv, &d.mu, &t)) break;
     pthread_mutex_unlock(&d.mu);
@@ -278,7 +279,7 @@ static void dsp_close(void)
         usleep(300000);
         if (d.pending) {
             struct timespec until;
-            clock_gettime(CLOCK_REALTIME, &until); ++until.tv_sec;
+            clock_gettime(d_cv_clk, &until); ++until.tv_sec;
             pthread_mutex_lock(&d.mu);
             while (!d.buf_back)
                 if (pthread_cond_timedwait(&d.cv, &d.mu, &until)) break;
@@ -348,7 +349,7 @@ static int pkt_flush(void)
     if (rc) { lg("senddata mra=%u rc=%d", (unsigned)d.mra, rc); return -1; }
     /* Check for a disconnect only on slow returns, off the normal frame path. */
     d.pending = 1;
-    clock_gettime(CLOCK_REALTIME, &t);
+    clock_gettime(d_cv_clk, &t);
     {
         int ticks;
         for (ticks = 0; ticks < 40; ++ticks) {
@@ -492,13 +493,25 @@ int main(int argc, char **argv)
       sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); sigaction(SIGILL, &sa, 0); sigaction(SIGFPE, &sa, 0); }
     signal(SIGTERM, on_term); signal(SIGINT, on_term); signal(SIGHUP, on_term);
     atexit(cm_emergency);
-    { pthread_t lt; pthread_create(&lt, 0, logger, 0); }
+    { pthread_condattr_t ca;
+      if (pthread_condattr_init(&ca) == 0) {
+          if (pthread_condattr_setclock(&ca, CLOCK_MONOTONIC) == 0) {
+              pthread_cond_destroy(&d.cv);
+              if (pthread_cond_init(&d.cv, &ca) == 0) d_cv_clk = CLOCK_MONOTONIC;
+              else pthread_cond_init(&d.cv, 0);
+          }
+          pthread_condattr_destroy(&ca);
+      }
+    }
+    pthread_t lt; int lt_ok = pthread_create(&lt, 0, logger, 0) == 0;
     lg("cicaalive " AAP_VERSION " start pid=%d priority %d%s, log %s", getpid(), g_prio, g_prio_rc ? " (13 refused)" : "",
        g_alog.on ? "async" : "direct");
     g_dsp_c13 = argc > 3 && !strcmp(argv[3], "c13");
     rc = live(0);
     cm_stop();
-    g_quit = 1; usleep(120000); mq_drain();
+    g_quit = 1;
+    if (lt_ok) pthread_join(lt, 0);
+    mq_drain();
     lg("cicaalive exit rc=%d", rc);
     alog_close();
     if (g_log) fclose(g_log);

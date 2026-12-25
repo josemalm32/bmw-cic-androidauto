@@ -142,7 +142,7 @@ static void* aap_create(bmw::IDispatcher& dispatcher, const char* name,
     install<ACTION_AUDIO>(app);
     install<ACTION_LOGS>(app);
     install<ACTION_AUTO>(app);
-    g_app = app; g_quit = 0;
+    g_app = app; g_quit = 0; g_posted = 0;
     g_hmi_tid = pthread_self();
     g_pu = capture_pu();
     if (!bind_runtime(app)) {
@@ -153,12 +153,10 @@ static void* aap_create(bmw::IDispatcher& dispatcher, const char* name,
 }
 static void aap_destroy(void* app) {
     if (!app) return;
-    if (started == app) {
-        if (!api->stop(app)) return;
-        started = 0;
-    }
+    if (started == app && !api->stop(app)) return;
     g_quit = 1;
     if (g_tid_ok) { pthread_join(g_tid, 0); g_tid_ok = 0; }
+    if (started == app) started = 0;
     g_app = 0;
     typedef void (*DeletingDestructor)(void*);
     DeletingDestructor* nativeVtable = *reinterpret_cast<DeletingDestructor**>(app);

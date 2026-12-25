@@ -98,6 +98,7 @@ static int bars_read(void)
     }
     if (!(dev = pci_attach_device(NULL, PCI_SHARE | PCI_SEARCH_VENDEV, 0, &inf))) {
         LOGE(TAG, "Carmine not on PCI");
+        pci_detach(pci);
         return -1;
     }
     g_bar2.cpu = PCI_MEM_ADDR(inf.CpuBaseAddress[2]);
@@ -108,6 +109,8 @@ static int bars_read(void)
     g_bar3.pci = PCI_MEM_ADDR(inf.PciBaseAddress[3]);
     g_bar3.size = inf.BaseAddressSize[3];
     g_bar3.valid = g_bar3.size != 0;
+    pci_detach_device(dev);
+    pci_detach(pci);
     LOGI(TAG, "Carmine BAR2 cpu 0x%llx bus 0x%llx size 0x%llx, BAR3 cpu 0x%llx size 0x%llx",
          (unsigned long long)g_bar2.cpu, (unsigned long long)g_bar2.pci, (unsigned long long)g_bar2.size,
          (unsigned long long)g_bar3.cpu, (unsigned long long)g_bar3.size);
@@ -221,6 +224,7 @@ static void flip_note(flip_stats_t *s, uint32_t now, uint32_t ready, unsigned wa
 static void *flip_main(void *u)
 {
     volatile uint32_t *stv = 0;
+    size_t st_map_len = 0;
     uint32_t st_off = 0, session = 0, last_seq = 0, last_w = 0, t = 0;
     unsigned long flips = 0, late = 0;
     flip_stats_t stats = {0};
@@ -241,11 +245,13 @@ static void *flip_main(void *u)
                 continue;
             if ((o != st_off || !stv) && g_bar2.valid && (uint64_t)o + 256u <= g_bar2.size) {
 #ifdef __QNXNTO__
-                void *p = mmap_device_memory(NULL, 4096, PROT_READ | PROT_NOCACHE, 0, g_bar2.cpu + (o & ~4095u));
+                size_t len = (o & 4095u) + 256u > 4096u ? 8192u : 4096u;
+                void *p = mmap_device_memory(NULL, len, PROT_READ | PROT_NOCACHE, 0, g_bar2.cpu + (o & ~4095u));
                 if (p != MAP_FAILED) {
                     if (stv)
-                        munmap_device_memory((void *)((uintptr_t)stv & ~(uintptr_t)4095u), 4096);
+                        munmap_device_memory((void *)((uintptr_t)stv & ~(uintptr_t)4095u), st_map_len);
                     stv = (volatile uint32_t *)((char *)p + (o & 4095u));
+                    st_map_len = len;
                     st_off = o;
                     LOGI(TAG, "DSP status block at VRAM 0x%08x", (unsigned)o);
                 }

@@ -34,6 +34,7 @@ cp() {
 }
 """
 helper = """#!/bin/sh
+[ "$1" = off ] && echo off >> dspoff
 case "$1" in
  verify) cmp -s "$2" "$3";;
  image) [ "$2" = 2363004 ];;
@@ -104,7 +105,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (flash/"AAPlugin.so").read_text()=="new"
     assert (base/"mounts").read_text().splitlines()[-1].startswith("-ur ")
     mounts=(base/"mounts").read_bytes()
-    assert "UP_TO_DATE_NO_REBOOT" in run("",0)
+    # Nothing changed: the DSP, maybe with Android Auto on it, is left alone. Another patcher: it is not.
+    offs = (base/"dspoff").read_text().count("off")
+    log = run("",0)
+    assert "UP_TO_DATE_NO_REBOOT" in log and "DSP_SAME 2363004" in log and (hdd/"hd.on").exists()
+    assert (base/"dspoff").read_text().count("off")==offs
+    old = (pay/"cpldsp/dspload").read_bytes()
+    (pay/"cpldsp/dspload").write_bytes(old+b"#\n")
+    assert "DSP_SAME" not in run("",0) and (base/"dspoff").read_text().count("off")==offs+1
+    assert "DSP_SAME" in run("",0)
     assert (base/"mounts").read_bytes()==mounts
     assert (base/"reboots").read_text().splitlines()==["reboot"]
     assert (usb/"AALOGS/1/plugin.log").read_text()=="first"

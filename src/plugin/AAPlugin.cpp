@@ -2184,6 +2184,9 @@ static int key_hook(int which, void* self, void* msg) {
     int v = -1;
     ((KeyGetter)g_kh[which].getter)(self, &v);
     alog_val(g_kh[which].tag, v);
+    /* 3 = no value any more: the CIC is switching off (the last line of nearly every log). An automatic start it cuts
+       off is no crash; two of those stopped the autoconnect (car 2026-12-26). */
+    if (which == 0 && v == 3 && g_auto_session) auto_clear_marks();
     if (which == 1 && (v == 1 || v == 2)) v = 3 - v;      /* panel: 1 = previous, 2 = next */
     key_forward(v);
     return rc;

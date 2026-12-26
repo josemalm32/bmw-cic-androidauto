@@ -1184,7 +1184,7 @@ static void speech_released(int ok) {
     if (had == SPEECH_CONN_MIC && g_aa_mic_conn) g_aa_mic_conn(0);
     g_sp.st = SP_IDLE; g_sp.conn = 0; g_speech_have = 0;
     alog_val("speech: released conn", had); alog_val("speech: release ok", ok);
-    if (had == SPEECH_CONN_MIC) g_dsess_refreshed = 0;   /* question and answer: rebuilt after the answer */
+    if (had == SPEECH_CONN_MIC || !ok) g_dsess_refreshed = 0;   /* after the microphone: rebuilt when all speech is over */
     if (!speech_target()) dsess_after_speech();   /* the voice connection may have suspended ours */
 }
 static void speech_refused(long now) {

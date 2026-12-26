@@ -61,7 +61,7 @@ static void alog_val(const char*, int) {}
 struct Row { unsigned id, state; };
 struct Job { unsigned long due; bool remove; unsigned id; unsigned short h; };
 static std::vector<Row> conns; static std::vector<Job> jobs;
-static unsigned char table[160], rows[64]; static bool readable = true, tells = true;
+static unsigned char table[160], rows[64]; static bool readable = true, tells = true, keeps58;
 static int removed80, built80, voice_open;
 static void* iba_cm(int) { return table; }
 static unsigned iba_handle() { static unsigned h = 100; return ++h; }
@@ -100,10 +100,10 @@ static void run(unsigned ms) {
             Job j = jobs[i];
             if (now < j.due) { ++i; continue; }
             jobs.erase(jobs.begin() + i);
-            if (j.remove) { if (j.id == 0x58 || j.id == 0x2E) drop(j.id); }
+            if (j.remove) { if ((j.id == 0x58 && !keeps58) || j.id == 0x2E) drop(j.id); }
             else if (!row(j.id)) conns.push_back(Row{j.id, 0});
             sync();                                     /* the CIC reports the table before it answers */
-            if (j.remove) speech_result(1, j.h, 1);
+            if (j.remove) speech_result(1, j.h, !(j.id == 0x58 && keeps58));
             else if (!speech_result(0, j.h, 1)) media_result(j.h, 1);
         }
         sync();
@@ -167,6 +167,10 @@ int main() {
         readable = false; prompt(); assert(removed80 == 1); readable = true; assert(!prompt() && !removed80);
     }
     tells = true;
+
+    /* the CIC does not let the voice connection go */
+    removed80 = 0; keeps58 = true; phone_voice = 2; run(3000); phone_voice = 0; run(3000); assert(removed80 == 1 && row(0x80));
+    keeps58 = false; drop(0x58); assert(!prompt() && !removed80);
 
     /* the CIC was about to sleep and AA stayed hidden for longer than the renewal waits */
     g_live_disp = 0; row(0x80)->state = 1; conns.push_back(Row{0x12, 0}); run(1000); assert(g_renew_seen);

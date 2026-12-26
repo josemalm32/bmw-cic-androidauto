@@ -213,6 +213,8 @@ static int poll_join() {
 static volatile int g_live_disp = 0;      /* AA video on screen */
 static volatile int g_live_user = 0;      /* user wants AA on screen */
 static volatile int g_focus_left = 0;     /* AA display was left by a focus loss (MENU, PDC...) */
+static const char* volatile g_step = "";  /* what our HMI job is doing, for job_watch() */
+static volatile int g_page_vis = -1;      /* last visibility event of the AA page, -1 none yet */
 /* Camera guard (issues 47, 31): HmiMain's own video (reverse camera / PDC view) on the sink. */
 static int g_cam_view = 0, g_cam_resume = 0;
 static long g_cam_gone_ms = 0;
@@ -227,6 +229,7 @@ static volatile int g_opt_page = 0;
 static volatile int g_main_pending = 0;
 static int g_parked = 0;                 /* AA hidden, decoder running (park_tick) */
 static volatile int g_boot_ready;         /* boot gate: the CIC has finished loading */
+static volatile int g_boot_calm;          /* the same for a manual Connect, which needs less calm */
 static void park_tick(bmw::PluginApp* app);
 static long g_live_disp_ms = 0;
 
@@ -345,6 +348,7 @@ static bool onFocus(void*, const KeyMap& map) { key_sample(1, &map); return fals
 enum { AA_EVENT_VISIBLE = 11, AA_PARAM_VISIBLE = 23 };
 static void visible_event(int vis) {
     if (g_logs) alog_val("AA page visible (-1 not known)", vis);
+    if (vis >= 0) g_page_vis = vis;
     if (vis != 1) return;
     if (g_cam_view || (g_cam_gone_ms && (unsigned long)(mono_ms() - g_cam_gone_ms) < 2000UL)) return;   /* camera guard's */
     if (g_focus_left && !g_live_disp && g_aa_polling) { g_focus_left = 0; g_live_user = 1; alog("AA page visible -> resume AA display"); }
@@ -540,12 +544,14 @@ static unsigned iba_handle() {
 static int g_dsp_pid = 0;
 /* cicaalive exit 3: the DSP is left stuck (buffer never returned and the in-process reboot failed or was
  * used, or stream 0x20 still held after 20 tries). dev-dspipc keeps that channel until the DSP reboots, so
- * every later session of this boot would fail the same way: the next dsp_patch_ensure reboots it first. */
+ * every later display start of this boot would fail the same way: the next dsp_patch_ensure reboots it first. */
 static volatile int g_dsp_stale = 0;
+static volatile int g_start_ask = 0;   /* HMI thread -> poll thread: Connect pressed with the DSP not usable */
+static volatile int g_patch_bad = 0;   /* our DSP image is not loaded: BMW's own refuses the picture, no display start */
 static void live_exit_seen(int st) {
     if (st != (3 << 8)) return;   /* wait status of exit(3) */
     g_dsp_stale = 1;
-    alog("dsp.stuck: cicaalive left the DSP stuck, the next session reboots it");
+    alog("dsp.stuck: cicaalive left the DSP stuck, the next display start reboots it");
 }
 static int g_dsp_attempted = 0;
 static void put_file(const char* path, const char* text) {
@@ -553,13 +559,19 @@ static void put_file(const char* path, const char* text) {
     if (f >= 0) { unsigned n = 0; while (text[n]) ++n; write(f, text, n); close(f); }
 }
 /* cicaalive feeds the DM642 from its own process (never decoded in HmiMain). */
-static int live_spawn() {
-    unlink(AAP_STOP);
-    if (!iba_before("spawn cicaalive")) return 0;
+static int live_spawn() {             /* 1 started, 2 L1 not ready yet, 0 failed */
+    static int waiting = 0;
+    unlink(AAP_STOP);                 /* every time: a stop during the fill leaves it behind */
+    if (!waiting && !iba_before("spawn cicaalive")) return 0;
     /* L1 route (the CarPlay port's l1_layer.c, here in HmiMain): surfaces + hook + flip thread before
        cicaalive starts, it reads their bus addresses from AAP_L1_SHM */
     aal1_logs = g_logs;
-    if (aal1_start() != 0) alog("L1 route not set up: no AA picture (see aal1 lines)");
+    g_step = "L1 setup";
+    int l1 = aal1_start();
+    if (l1 > 0) { waiting = 1; return 2; }
+    waiting = 0;
+    if (l1 != 0) alog("L1 route not set up: no AA picture (see aal1 lines)");
+    g_step = "spawn cicaalive";
     /* argv[3] "c13": the 2010 C13 DSP (3.40) logs StartRefClk / first PTS at debug levels 30..60
        (E9x 4.05: 10), so cicaalive must raise the DSP debug level to see the clock start. */
     const char* dsp = g_iba_profile && g_iba_profile->xlat == kXlatC13 ? "c13" : "";
@@ -570,8 +582,10 @@ static int live_spawn() {
 }
 static int live_prepare(bmw::PluginApp* app) {
     if (!g_dsp_attempted) {
+        int rc = live_spawn();
+        if (rc == 2) return 0;   /* L1 surfaces being filled: next tick */
         g_dsp_attempted = 1;
-        if (!live_spawn()) { g_iba.failed = 1; iba_ui(app, "Could not start cicaalive"); return 0; }
+        if (!rc) { g_iba.failed = 1; iba_ui(app, "Could not start cicaalive"); return 0; }
         return 0;   /* next tick shows the layer */
     }
     if (!g_dsp_pid) return 0;
@@ -587,7 +601,7 @@ static int live_reap() {
     int st = 0; int r = waitpid(g_dsp_pid, &st, WNOHANG);
     int error = r < 0 ? errno : 0;
     if (r < 0 && error != ECHILD) return 0;
-    if (r == g_dsp_pid || r < 0) { g_dsp_pid = 0; alog_val("cicaalive exit status", st); if (r == g_dsp_pid) live_exit_seen(st); return 1; }
+    if (r == g_dsp_pid || r < 0) { g_dsp_pid = 0; alog_val("cicaalive exit status", st); if (r > 0) live_exit_seen(st); return 1; }
     return 0;
 }
 /* The HMI menu (cid 256) sits above the video layer (cid 28): give the logical layer
@@ -932,6 +946,7 @@ static void iba_do(bmw::PluginApp* app, int stopping) {
     if (op == IBA_SHOW) {
         if (!file_exists(AAP_LIVE)) { iba_ui(app, "cicaalive missing (reinstall)"); return; }
         if (!live_prepare(app)) return;
+        g_step = "show (L1)";
         if (!iba_before("show (L1)")) return;
         typedef void* (*Draw)(); void* draw = ((Draw)iba_a(0x08ae34e4UL))();
         if (!draw) { g_iba.failed = 1; return; }
@@ -999,6 +1014,7 @@ static void iba_capture_pu() {
 enum { TASK_DISPLAY = 1, TASK_AUX = 2 };
 static int g_running, g_deferred;
 static unsigned long g_queued_ms;
+static volatile unsigned long g_run_ms;     /* our HMI job runs since (0: none) */
 static void aux_tick();
 static void executor_stats(unsigned long start, unsigned long wait, int tasks) {
     static unsigned long since, count, max_wait, max_run;
@@ -1023,7 +1039,7 @@ static void iba_cb(void* epoch, int, void* runnable) {
     unsigned long start = mono_ms();
     pthread_mutex_lock(g_iba_queue_mtx);
     if ((unsigned long)epoch != g_iba_epoch || auto_is_shutdown()) { g_iba_pending = 0; pthread_mutex_unlock(g_iba_queue_mtx); return; }
-    int tasks = g_running = g_iba_pending;
+    int tasks = g_running = g_iba_pending; g_run_ms = start ? start : 1;
     unsigned long wait = start - g_queued_ms;
     pthread_mutex_unlock(g_iba_queue_mtx);
     int pu_ok = pthread_self() == g_hmi_tid && runnable == (void*)g_iba_run && ((IbaCurrentPU)iba_a(0x08d5c528UL))() == g_iba_pu;
@@ -1034,7 +1050,7 @@ static void iba_cb(void* epoch, int, void* runnable) {
         if ((tasks & TASK_AUX) && !auto_is_shutdown()) aux_tick();
         executor_stats(start, wait, tasks);
     }
-    pthread_mutex_lock(g_iba_queue_mtx); g_running = g_iba_pending = 0; pthread_mutex_unlock(g_iba_queue_mtx);
+    pthread_mutex_lock(g_iba_queue_mtx); g_running = g_iba_pending = 0; g_run_ms = 0; pthread_mutex_unlock(g_iba_queue_mtx);
 }
 static int iba_queue(int task) {
     if (!g_iba_marshal_ok || !g_iba_queue_ready) return 0;
@@ -1486,13 +1502,27 @@ static int connect_ready() {
 static void auto_clear_marks() {
     unlink(AA_AUTO_MARK); unlink(AA_AUTO_RETRY);
 }
+/* The HMI thread must confirm that a start went well (aux_tick). Car 2026-12-24: HmiMain froze, the USB died with it,
+ * the session "ended" on our own thread and the mark was gone when the CIC restarted. */
+static volatile int g_auto_unmark;
+/* The CIC goes to sleep during an automatic start (car opened for a moment): not an interrupted start. Only from the
+ * CIC's power state: the mute in the connection table also shows up right before a freeze (same car, same day). */
+static void auto_sleep_seen() {
+    if (g_auto_session && file_exists(AA_AUTO_MARK)) { auto_clear_marks(); alog("autoconnect: CIC going to sleep, start not counted as interrupted"); }
+}
 static void auto_end(int shown) {
-    if (g_auto_session) auto_clear_marks();
+    if (g_auto_session) g_auto_unmark = 1;
     g_auto_shown = shown;
     ++g_auto_ended;
 }
 static bool connect_aa(bmw::PluginApp*, int);
+/* Ignition from HmiMain (car_state_install): 1 on, 0 off, -1 not known (then nothing is held back). */
+static volatile int g_clamp = -1, g_clamp_read = 0;
+static void clamp_read();
 static void aux_tick() {
+    if (g_auto_unmark) { g_auto_unmark = 0; auto_clear_marks(); }   /* before a new start sets its own mark */
+    if (g_clamp_read) { g_clamp_read = 0; g_step = "ignition"; clamp_read(); }
+    g_step = "connect";
     if (g_manual_go) {
         g_manual_go = 0;
         if (g_app && connect_ready()) { alog("manual Connect: CIC ready, starting"); connect_aa(g_app, 0); }
@@ -1511,8 +1541,11 @@ static void aux_tick() {
         }
         g_aux_job_connect = 0;
     }
+    g_step = "speech route";
     speech_apply();
+    g_step = "music route";
     dsess_apply();
+    g_step = "aux job end";
 }
 /* Like CP auto-open: arm a passive watcher, settle arrivals, bound retries.
  * Only aux_thread opens/closes the watcher. HMI checks the epoch at dispatch. */
@@ -1528,10 +1561,10 @@ static void load_lib() {
 struct AutoWatch {
     AaAuto state;
     unsigned tick, usb_since;
-    int watching, usb_up, ended, reset, blocked, checked;
+    int watching, usb_up, ended, reset, blocked, checked, clamp_asked, clamp_held;
     void init(unsigned now) {
         state.init(now); tick = now; usb_since = 0;
-        watching = usb_up = blocked = checked = 0;
+        watching = usb_up = blocked = checked = clamp_asked = clamp_held = 0;
         ended = g_auto_ended; reset = g_auto_reset;
     }
     void close() {
@@ -1545,13 +1578,15 @@ struct AutoWatch {
         if (!state.ready) {
             load_lib();
             int idle = g_idle_ms ? g_idle_ms() : -1;
-            if (state.boot(now, idle) || now - state.start >= AA_BOOT_MAX_MS) {
-                state.ready = 1;
+            if (state.boot(now, idle)) {
                 alog(idle < 0 ? "boot gate: timer fallback" : "boot gate: CPU settled");
-            }
+                alog_val("boot gate: quiet ms", (int)state.quiet);
+            } else if (!g_boot_ready && now - state.start >= AA_BOOT_MAX_MS)
+                alog("boot gate: CIC still busy, only a manual Connect may start");
         }
-        g_boot_ready = state.ready;
-        if (g_manual_wait && g_boot_ready) {
+        g_boot_ready = state.ready || now - state.start >= AA_BOOT_MAX_MS;
+        if (!g_boot_calm && (state.calm || g_boot_ready)) { g_boot_calm = 1; alog("boot gate: manual Connect may start"); }
+        if (g_manual_wait && g_boot_calm) {
             g_manual_wait = 0; g_manual_go = 1; iba_queue(TASK_AUX);
         }
         if (reset != g_auto_reset) {
@@ -1577,8 +1612,10 @@ struct AutoWatch {
                 if (file_exists(AA_AUTO_RETRY)) {
                     blocked = 1; alog("autoconnect paused: two interrupted starts"); return;
                 }
+                /* Sit this CIC start out, one more try at the next one: trying again at once restarted the CIC twice
+                 * in a row. A manual Connect lifts it. */
                 put_file(AA_AUTO_RETRY, "1"); unlink(AA_AUTO_MARK);
-                alog("autoconnect: retry after interrupted start");
+                blocked = 1; alog("autoconnect: last start was interrupted, only a manual Connect this time"); return;
             }
         }
         if (!file_exists(AA_USB_NODE)) { usb_up = 0; close(); return; }
@@ -1589,6 +1626,13 @@ struct AutoWatch {
             if (!g_watch) { state.observe(now, -1, false); alog("autoconnect: USB watch unavailable"); return; }
         }
         if (!state.ready && !g_recover_n) return;
+        if (!clamp_asked) { clamp_asked = 1; g_clamp_read = 1; iba_queue(TASK_AUX); return; }
+        if (!g_clamp) {              /* car opened, not started: no automatic start (Connect still works) */
+            g_aux_job_connect = 0; state.device = 0;
+            if (!clamp_held) { clamp_held = 1; alog("autoconnect: ignition off, waiting for it"); }
+            return;
+        }
+        if (clamp_held) { clamp_held = 0; alog("autoconnect: ignition on"); }
         if (!connect_ready()) return;
         int token = g_watch(1);
         if (token == -2) { watching = 1; return; }
@@ -1605,6 +1649,22 @@ struct AutoWatch {
 };
 static volatile int g_ptt_state = 0;
 
+/* Aux thread: HmiMain does not answer. Says whether our own job hangs (and where) or HmiMain is busy with its own work
+ * and never gets to it. At 1, 2, 4 and 8 s; the CIC restarts itself soon after. */
+static void job_watch() {
+    static unsigned long id = 0, next = 1000;
+    pthread_mutex_lock(g_iba_queue_mtx);
+    unsigned long run = g_run_ms, queued = g_iba_pending ? g_queued_ms : 0;
+    pthread_mutex_unlock(g_iba_queue_mtx);
+    unsigned long since = run ? run : queued;
+    if (since != id) { id = since; next = 1000; }
+    if (!since || next > 8000) return;
+    unsigned long ms = (unsigned long)mono_ms() - since;
+    if (ms < next || ms > 0x7fffffffUL) return;
+    while (next <= ms) next *= 2;
+    alog_val(run ? "HMI STUCK in our job, ms" : "HMI BUSY, our job not started, ms", ms);
+    alog(run ? "  step now:" : "  last step:"); alog(g_step);
+}
 static int g_aux_tid = 0, g_aux_tid_ok = 0;
 static void* aux_thread(void*) {
     struct timespec t = {0, 100000000};
@@ -1640,8 +1700,9 @@ static void* aux_thread(void*) {
         if (!d && shown_once) reclaim_armed = 1;
         if (!g_aa_polling) shown_once = reclaim_armed = 0;
         if (want || !d || !g_aa_polling) g_ptt_at = 0;
-        iba_queue((g_aux_job_connect || speech_needs_tick() || dsess_dirty() || g_dsess_reclaim) ? TASK_AUX : 0);
+        iba_queue((g_aux_job_connect || g_auto_unmark || speech_needs_tick() || dsess_dirty() || g_dsess_reclaim) ? TASK_AUX : 0);
         watch.poll((unsigned)mono_ms());
+        job_watch();
     }
     watch.close();
     if (disp && g_aa_mic_hold) g_aa_mic_hold(0);
@@ -1705,26 +1766,58 @@ struct NativeBackend {
         int st = 0; int r = waitpid(g_dsp_pid, &st, WNOHANG); int error = r < 0 ? errno : 0;
         if (r == 0) return 0;
         if (r < 0 && error != ECHILD) return 0;
-        g_dsp_pid = 0; alog_val("cicaalive exit", st);
+        g_dsp_pid = 0; alog_val("cicaalive exit", st); if (r > 0) live_exit_seen(st);
         return r < 0 || st != 0 ? 2 : 1;
     }
 };
+/* The AA page must be in front or no iDrive key reaches AA. Car 2026-12-24 (C1A, AALOGS 6): Autoconnect started with the
+ * main menu (application 15) in front, EVENT_OPEN_AA did nothing, no visibility event came and not one knob key in
+ * 104 s. With Multimedia (6, the plugin's application) in front the page came within 10 ms every time. So: page not
+ * visible 0.7 s after AA is on screen -> HmiMain's own setActiveApp(6), then the event again, three tries at most.
+ * Only once a build has reported the visibility at all, or with a known other application in front. */
+enum { CIC_APP_MULTIMEDIA = 6 };
+static int app_front(int app);
+static long g_page_since = 0; static int g_page_tries = 0;
+static void page_front_tick(bmw::PluginApp* app) {
+    if (!g_live_disp || !g_live_user || g_parked || g_park_want || g_cam_view || g_opt_page) { g_page_since = 0; g_page_tries = 0; return; }
+    long now = mono_ms();
+    if (!g_page_since) { g_page_since = now ? now : 1; return; }
+    if (g_page_vis == 1 || g_page_tries >= 3) return;
+    if ((unsigned long)(now - g_page_since) < 700UL) return;
+    int front = cam_app();
+    if (front < 0 || (front >= 11 && front <= 13)) return;                  /* not known, or the camera / PDC view */
+    if (front == CIC_APP_MULTIMEDIA && g_page_vis < 0) return;              /* build without the visibility event */
+    ++g_page_tries; g_page_since = now ? now : 1;
+    g_live_disp_ms = now;                /* the page events of this switch are ours, not the user leaving AA */
+    alog_val("AA page not in front, application", front);
+    if (front != CIC_APP_MULTIMEDIA) alog_val("  Multimedia to the front, rc", app_front(CIC_APP_MULTIMEDIA));
+    app->triggerEvent(EVENT_OPEN_AA);
+}
 static void auto_tick(bmw::PluginApp* app) {
     pthread_mutex_lock(g_auto_mtx);
     int command = g_auto_command; g_auto_command = 0; int abort = g_auto_abort;
     pthread_mutex_unlock(g_auto_mtx);
     NativeBackend b(app); long now = mono_ms();
+    g_step = "player step";
     if (abort) { g_auto_player.phase = AUTO_BLOCKED; auto_publish("CIC not responding; restart the CIC."); }
     else {
         if (command == 1) g_auto_player.begin(b, 0, now);
         else if (command == 4) g_auto_player.stop(b, now);
         g_auto_player.tick(b, now);
     }
+    g_step = "HMI show list";
     if (g_hmi_show_tries >= 0 && !g_menu_hidden) hmi_show_back();
+    g_step = "camera guard";
     cam_tick();
+    g_step = "L1 tick";
     aal1_tick();
+    g_step = "menu hold";
     menu_hold(mono_ms());
+    g_step = "park";
     park_tick(app);
+    g_step = "AA page";
+    page_front_tick(app);
+    g_step = "display job end";
     pthread_mutex_lock(g_auto_mtx);
     /* Also keep ticking while the camera view is on (cam_tick() watches it) and while a
        park / unpark is pending. MENU parks in the focus handler itself (key_dispatch). */
@@ -1810,27 +1903,41 @@ static int patch_wait(int ticks) {
     alog_val("DSP patch: stopped waiting for pid", g_patch_pid);
     return -1;
 }
+/* dspload with this argument, its pid or 0. A start can fail for a moment while another thread of HmiMain opens and
+ * closes files (car 2026-12-25: once, and the whole session ran on BMW's own DSP image): up to 8 tries in 2 s. */
+static int patch_spawn(const char* mode) {
+    for (int i = 0; i < 8 && !g_poll_quit; ++i) {
+        int pid = spawnl(P_NOWAIT, AAP_DSPLOAD, AAP_DSPLOAD, mode, AAP_DSP_IMG, (char*)0);
+        if (pid > 0) { if (i) alog_val("DSP patch: dspload started after failed tries", i); return pid; }
+        alog_val("DSP patch: spawn failed, errno", errno);
+        struct timespec t = {0, 50000000};
+        for (int k = 0; k < 5 && !g_poll_quit; ++k) nanosleep(&t, 0);
+    }
+    return 0;
+}
 static int dsp_patch_ensure() {
     if (g_patch_pid > 0) patch_wait(0);
     if (g_poll_quit || g_patch_pid > 0) return 0;
     if (g_dsp_stale) {   /* one try per stuck exit; not linked (5): "on" below links and reboots anyway */
-        g_dsp_stale = 0;
-        g_patch_pid = spawnl(P_NOWAIT, AAP_DSPLOAD, AAP_DSPLOAD, "reboot", AAP_DSP_IMG, (char*)0);
+        g_patch_pid = patch_spawn("reboot");
         if (g_patch_pid > 0) {
             int st = patch_wait(400);
+            g_dsp_stale = 0;   /* only now: during the reboot Connect must not start the display itself */
             alog_val("dsp.stuck: DSP reboot status", st);
             if (st == 0) return 1;
             if (g_poll_quit || g_patch_pid > 0) return 0;
-        } else alog("dsp.stuck: reboot spawn failed");
+        } else { g_dsp_stale = 0; alog("dsp.stuck: reboot spawn failed"); }
     }
-    g_patch_pid = spawnl(P_NOWAIT, AAP_DSPLOAD, AAP_DSPLOAD, "linked", AAP_DSP_IMG, (char*)0);
+    g_patch_pid = patch_spawn("linked");
     if (g_patch_pid > 0 && patch_wait(40) == 0) { alog("DSP patch already linked"); return 1; }
     if (g_poll_quit || g_patch_pid > 0) return 0;
     if (!file_exists(AAP_DSP_IMG)) { alog("DSP image missing (reinstall)"); return 0; }
-    g_patch_pid = spawnl(P_NOWAIT, AAP_DSPLOAD, AAP_DSPLOAD, "on", AAP_DSP_IMG, (char*)0);
-    if (g_patch_pid <= 0) { alog("DSP patch: spawn failed"); return 0; }
+    g_patch_pid = patch_spawn("on");
+    if (g_patch_pid <= 0) { alog("DSP patch: not started, given up"); return 0; }
     int st = patch_wait(400);
     alog_val("DSP patch status", st);
+    /* Loaded only now: a "no picture in 720p" noted earlier in this boot was about BMW's own image. */
+    if (st == 0 && file_exists(AAP_SD_ONLY)) { unlink(AAP_SD_ONLY); alog("DSP patch loaded now: 720p allowed again"); }
     return st == 0;
 }
 static volatile unsigned* g_ring = 0;
@@ -1883,12 +1990,15 @@ static void aa_poll_body() {
     bmw::PluginApp* app = g_app;
     char st[96];
     int live_req = 0;
-    g_live_user = 1; keymap_load();
+    g_live_user = 1; g_start_ask = 0; keymap_load();
     if (g_auto_session && g_recover_hidden) { g_live_user = 0; g_focus_left = 1; }   /* reconnect in the background */
     alog("=== AA session ===");
     show_step(app, "Waiting for phone 20%");
     const unsigned long initial_flips = aal1_flips(); /* cumulative across reconnects */
-    const int patch_ok = dsp_patch_ensure();
+    int patch_tries = 0;
+    g_patch_bad = 1;
+    int patch_ok = dsp_patch_ensure();
+    g_patch_bad = !patch_ok;
     bool picture = false; unsigned picture_ms = 0;
     while (app && !g_poll_quit) {
         struct timespec delay = {0, 50000000};
@@ -1899,7 +2009,7 @@ static void aa_poll_body() {
             picture = true; picture_ms = (unsigned)mono_ms();
         }
         if (picture && g_auto_session && picture_ms && (unsigned)mono_ms() - picture_ms >= 10000u) {
-            auto_clear_marks(); picture_ms = 0;
+            g_auto_unmark = 1; picture_ms = 0;
         }
         snap(g_aa_status(), st, sizeof st);
         if (!picture && (!patch_ok || (live_req && !g_live_disp && !auto_busy_control())))
@@ -1910,9 +2020,25 @@ static void aa_poll_body() {
             g_cam_resume = 0; g_live_user = 1; g_focus_left = 0; alog("camera guard: AA display started again");
         }
         int want = g_live_user && proj;
+        if (g_start_ask) {   /* Connect after a display that ended with the DSP stuck: ask for the display again */
+            g_start_ask = 0; patch_tries = 0;
+            if (g_dsp_stale && want && live_req && !g_park_want && !g_live_disp) {
+                live_req = 0; alog("Connect with the DSP left stuck -> reboot it, then start the display");
+            }
+        }
         if (want && live_req && g_park_want) {                 /* fast switch: back */
             g_park_want = 0; alog("AA video -> show again (fast switch)"); auto_request(0);
-        } else if (want && !live_req && live_video_ready()) {
+        } else if (want && !live_req && live_video_ready() && (patch_ok || patch_tries < 5) &&
+                   !((g_dsp_stale || !patch_ok) && (auto_busy_control() || g_l1_shown))) {
+            /* Stuck DSP: rebooted once the last display is closed, never under it. Image not loaded: tried again here,
+             * five times and at each Connect; without it no picture can come. */
+            if (g_dsp_stale || !patch_ok) {
+                ++patch_tries;
+                patch_ok = dsp_patch_ensure(); g_patch_bad = !patch_ok;
+                if (g_poll_quit) break;
+                if (!patch_ok) { alog_val("DSP image not loaded, display not started, try", patch_tries); continue; }
+                patch_tries = 0;
+            }
             live_req = 1; alog("AA video -> start display"); auto_request(1);
         } else if (!want && live_req && proj && !g_park_want && g_live_disp) {
             g_park_want = 1; alog("user left AA -> hide only (fast switch)"); auto_request(0);
@@ -1949,7 +2075,7 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
     g_aux_job_connect = 0; g_user_off = 0; g_recover_n = g_recover_hidden = 0;
     ++g_auto_reset; auto_clear_marks();
     bmw::PluginApp* app = static_cast<bmw::PluginApp*>(obj);
-    if (!g_aa_polling && !g_boot_ready && !g_manual_wait) {   /* 2nd press while waiting: start now */
+    if (!g_aa_polling && !g_boot_calm && !g_manual_wait) {   /* 2nd press while waiting: start now */
         g_manual_wait = 1; alog("manual Connect: waiting for the CIC to finish loading");
         show_step(app, "Waiting for the CIC...");
         return true;
@@ -1967,8 +2093,12 @@ static bool connect_aa(bmw::PluginApp* app, int automatic) {
         if (g_aa_proj && !g_aa_proj() && g_aa_project) g_aa_project();
         /* Start the display right here as well: if the poll thread's earlier request was
            dropped (worker still closing after a quick OPTION -> Connect), pressing Connect
-           again now always brings AA back. auto_request() ignores it while busy. */
-        if (!g_live_disp && live_video_ready()) auto_request(1);
+           again now always brings AA back. auto_request() ignores it while busy. With the DSP
+           left stuck or without our image the poll thread starts it, once that is solved. */
+        if (!g_live_disp && live_video_ready()) {
+            if (g_dsp_stale || g_patch_bad) g_start_ask = 1;
+            else auto_request(1);
+        }
         return true;
     }
     if (auto_busy_control() || g_l1_shown) {
@@ -2008,6 +2138,13 @@ static bool connect_aa(bmw::PluginApp* app, int automatic) {
     status_line(app);                  /* Disconnect shown */
     return true;
 }
+/* Day/Night page (daynight.txt, see aap_paths.h). */
+static int night_mode() {
+    char c = 0;
+    int f = open(AAP_DAYNIGHT_TXT, O_RDONLY);
+    if (f >= 0) { if (read(f, &c, 1) != 1) c = 0; close(f); }
+    return AAP_NIGHT_MODE(c);
+}
 static void status_line(bmw::PluginApp* app) {
     g_dra_mode = file_exists(AAP_AAUDIO_ON);
     g_iba_keep_audio = 0;               /* IBA C4 always released: AA media plays on the music DSP */
@@ -2016,11 +2153,18 @@ static void status_line(bmw::PluginApp* app) {
     ui(app, MODEL_BTN_FIRST + 3, "AA Audio");
     ui(app, MODEL_BTN_FIRST + 4, "Logging");
     ui(app, MODEL_BTN_FIRST + 5, "Autoconnect");
+    static const char* const kNight[4] = {"Auto (car)", "Auto (phone)", "Day", "Night"};
+    for (int i = 0; i < 4; ++i) ui(app, MODEL_NIGHT_TEXT + 1 + i, kNight[i]);
+    int night = night_mode();
+    char label[96]; unsigned n = put_str(label, 0, tr("Day/Night"));
+    n = put_str(label, n, ": "); n = put_str(label, n, tr(kNight[night])); label[n] = 0;
+    ui(app, MODEL_NIGHT_TEXT, label);
     {   /* Disconnect only while AA is connected. RHMI component property 3 = visible. */
         UiGuard g;
         app->updateModel(MODEL_AUDIO_ON, g_dra_mode != 0);
         app->updateModel(MODEL_LOGS_ON, g_logs != 0);
         app->updateModel(MODEL_AUTO_ON, file_exists(AAP_AUTO_ON) != 0);
+        for (int i = 0; i < 4; ++i) app->updateModel(MODEL_NIGHT_ON + i, i == night);
         bmw::Parcel visible(g_aa_polling != 0);
         app->setProperty(BTN_DISCONNECT, 3, visible);
     }
@@ -2051,6 +2195,24 @@ static bool onSwitchAudio(void* obj, const bmw::Parcel& p) {
     else { int f = open(AAP_AAUDIO_ON, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (f >= 0) close(f); }
     status_line(static_cast<bmw::PluginApp*>(obj));
     return onDisconnect(obj, p);
+}
+/* One of the four choices of the Day/Night page. The night sensor is only announced at service discovery and
+ * "Auto (phone)" is a session without it: a change from or to that one ends a running session (like AA Audio),
+ * the others apply at once. */
+static bool onNight(void* obj, const bmw::Parcel& p, int mode) {
+    static const char* const kText[4] = {"car\n", 0, "day\n", "night\n"};
+    int old = night_mode();
+    if (mode != old) {
+        if (kText[mode]) put_file(AAP_DAYNIGHT_TXT, kText[mode]);
+        else unlink(AAP_DAYNIGHT_TXT);
+        mode = night_mode();                       /* what was really stored */
+        alog_val("Day/Night mode", mode);
+    }
+    status_line(static_cast<bmw::PluginApp*>(obj));
+    if (mode == old) return true;
+    if (mode == AAP_NIGHT_PHONE || old == AAP_NIGHT_PHONE) return onDisconnect(obj, p);
+    if (g_aa_busy && g_aa_busy() && g_aa_input) g_aa_input(CICAA_IN_NIGHT, mode, 0);
+    return true;
 }
 /* Autoconnect on/off (autoconnect.on, default off). */
 static bool onAuto(void* obj, const bmw::Parcel&) {
@@ -2105,10 +2267,8 @@ typedef bool (*ReadUInt32)(const bmw::Parcel*, unsigned*);
 typedef void (*WStringFn)(void*);
 typedef const unsigned short* (*WStringCStr)(const void*);
 static struct { ActivateDataUpdate activate; ReadWString read; WStringFn ctor, dtor; WStringCStr c_str; int ok; } g_vd;
-static unsigned g_gps_n = 0;
 static ReadUInt32 g_lang_u32;
 static int g_lang_ok, g_lang_act;
-static long g_gps_log_ms = 0;
 static int parse_int(const char** p, int* v) {
     const char* s = *p; int neg = 0, any = 0; unsigned u = 0;
     if (*s == '-') { neg = 1; ++s; }
@@ -2118,17 +2278,11 @@ static int parse_int(const char** p, int* v) {
 static bool onLocation(void*, const bmw::Parcel& parcel) {
     unsigned ws[4] = {0, 0, 0, 0};          /* bmw::BasicString<unsigned short> (one pointer) */
     char text[64]; unsigned n = 0;
-    ++g_gps_n;
     g_vd.ctor(ws);
     const unsigned short* w = g_vd.read(&parcel, ws) ? g_vd.c_str(ws) : 0;
     for (; w && w[n] && n + 1 < sizeof text; ++n) text[n] = (char)w[n];
     text[n] = 0;
     g_vd.dtor(ws);
-    if (g_logs && (unsigned long)(mono_ms() - g_gps_log_ms) >= 1000UL) {
-        char b[96]; unsigned k = put_str(b, 0, "GPS n="); k = put_int(b, k, (int)g_gps_n);
-        k = put_str(b, k, " "); k = put_str(b, k, w ? text : "(read failed)"); b[k] = 0;
-        alog(b); g_gps_log_ms = mono_ms();
-    }
     const char* p = text; int lat, lon;
     if (!w || !parse_int(&p, &lat) || *p++ != ',' || !parse_int(&p, &lon)) return true;
     if (!lat && !lon) return true;           /* no position yet (right after a CIC start) */
@@ -2473,6 +2627,17 @@ static void tui_key_install(void* self) {
     g_tk_slot = slot; *slot = (unsigned long)&hk_key_hook;   /* one aligned store */
     alog_val("tui key hook installed, menu/option", appmgr_ok);
 }
+/* HMI thread. setActiveApp(app) of the application manager, checked in tui_key_install. 0 ok, -1 not available. */
+static int app_front(int app) {
+    if (!g_tk_appmgr_ok || !tui_code_ptr(g_tk_get_appmgr) || pthread_self() != g_iba_tid) return -1;
+    typedef void* (*GetAppMgr)(); typedef void (*SetApp)(void*, int);
+    void* mgr = ((GetAppMgr)g_tk_get_appmgr)();
+    if (!mgr || *(unsigned long*)mgr != g_tk_appmgr_vptr) return -1;
+    unsigned long fn = (*(unsigned long**)mgr)[iba_b0909() ? 7 : 5];
+    if (!tui_code_ptr(fn)) return -1;
+    ((SetApp)fn)(mgr, app);
+    return 0;
+}
 static void tui_key_restore() {
     if (g_tk_slot) {
         if (*g_tk_slot == (unsigned long)&hk_key_hook) *g_tk_slot = g_tk_orig;
@@ -2524,6 +2689,110 @@ static void roller_restore() {
     }
     g_rol.down = 0;
 }
+/* ---- Ignition and CIC power state, read from HmiMain's own proxies (static RE, 12 HmiMain builds B0903 to B1107) ----
+ * CPxyVehicle::CClampStatus, first field: 0 = clamp 15 off, 1 and 2 = on (BMW's controllers test == 1, the seat heating
+ * > 0), 3 = invalid. CPxySystemFunctionPowerMode::CPowerState: 3 = PM_fullon_useron, 4, 5 and 16 = other modes in use,
+ * anything else = switched off by the user or going to sleep. The classes have three layouts; each one is known by the
+ * fingerprint of both message handlers (vtable entry 8), which includes the field offsets. The handlers are wrapped like the
+ * steering-wheel keys: HmiMain runs first, unchanged.
+ * Another fingerprint or no message: g_clamp stays -1 and AA behaves as before. */
+struct CarLayout { unsigned hash[2]; unsigned short valid, clamp, power; };
+static const CarLayout kCarLayout[] = {
+    {{0x8220e9eeU, 0x6685b89bU}, 0x64, 0x80, 0x7c},       /* B1009, B1107 */
+    {{0x654b431aU, 0x405fa7e1U}, 0x64, 0x80, 0x7c},       /* B1003 */
+    {{0xf3b78e7dU, 0x3d21037aU}, 0x168, 0x1b8, 0x1b4},   /* B0903, B0909, B1008-515, B1108-520 */
+};
+static const CarLayout* g_car_lay = 0;
+static const char* const kCarVtable[2] = {"_ZTVN11CPxyVehicle12CClampStatusE", "_ZTVN27CPxySystemFunctionPowerMode11CPowerStateE"};
+static unsigned long* g_car_slot[2] = {0, 0};
+static unsigned long g_car_orig[2] = {0, 0};
+static void clamp_set(const void* self, const char* why) {
+    if (!g_car_lay || !*(const int*)((const char*)self + g_car_lay->valid)) return;
+    int raw = *(const int*)((const char*)self + g_car_lay->clamp);
+    int v = raw == 1 || raw == 2 ? 1 : raw == 0 ? 0 : -1;
+    static int last = -99;
+    if (raw != last) { last = raw; alog_val(why, raw); }
+    g_clamp = v;
+}
+static void power_set(const void* self) {
+    static const void* who = 0; static int last = -1;
+    if (!who) who = self;            /* rear-seat units have proxies of their own */
+    if (self != who || !g_car_lay) return;
+    int raw = *(const int*)((const char*)self + g_car_lay->power);
+    if (raw == last) return;
+    alog_val("CIC power state (3 in use)", raw);
+    if (last == 3 && raw != 3 && raw != 4 && raw != 5 && raw != 16) auto_sleep_seen();
+    last = raw;
+}
+static int car_hook(int which, void* self, void* msg) {
+    int op = *((const unsigned char*)msg + 8);             /* 12: status message */
+    int rc = ((MsgHandler)g_car_orig[which])(self, msg);   /* CIC first, unchanged */
+    if (op == 12 && rc == 1) { if (which) power_set(self); else clamp_set(self, "ignition (clamp 15: 0 off, 1/2 on)"); }
+    return rc;
+}
+static int car_hook_clamp(void* self, void* msg) { return car_hook(0, self, msg); }
+static int car_hook_power(void* self, void* msg) { return car_hook(1, self, msg); }
+/* FNV-1a over the instructions up to rts: without the pc-relative displacements and addresses (they move with every
+ * build), with the 16-bit constants (the field offsets). */
+static unsigned car_code_hash(const unsigned short* c) {
+    unsigned h = 2166136261U;
+    for (int i = 0; i < 200; ++i) {
+        unsigned x = c[i], k = x >> 12;
+        int word = k == 9;                                 /* mov.w @(disp,pc),rn */
+        const unsigned short* lit = c + i + 2 + (x & 255);
+        if (word || k == 13 || (x >> 8) == 0xc7) x &= 0xff00;   /* mov.l @(disp,pc),rn and mova */
+        h = (h ^ x) * 16777619U;
+        if (word) h = (h ^ *lit) * 16777619U;
+        if (x == 0x000b) return h;                         /* rts */
+    }
+    return 0;
+}
+static void car_state_install() {
+    void* self = dlopen(0, 2);
+    unsigned long* vt[2]; unsigned hash[2] = {0, 0};
+    for (int k = 0; k < 2; ++k) {
+        vt[k] = self ? (unsigned long*)dlsym(self, kCarVtable[k]) : 0;
+        unsigned long fn = vt[k] ? vt[k][8] : 0;
+        if (tui_code_ptr(fn) && !(fn & 1)) hash[k] = car_code_hash((const unsigned short*)fn);
+    }
+    g_car_lay = 0;
+    for (unsigned i = 0; i < sizeof kCarLayout / sizeof kCarLayout[0]; ++i)
+        if (hash[0] == kCarLayout[i].hash[0] && hash[1] == kCarLayout[i].hash[1]) g_car_lay = &kCarLayout[i];
+    alog_val("ignition and power state: layout", g_car_lay ? (int)(g_car_lay - kCarLayout) + 1 : 0);
+    if (!g_car_lay) { alog_val("ignition: unknown handler", (int)hash[0]); alog_val("power state: unknown handler", (int)hash[1]); return; }
+    for (int k = 0; k < 2; ++k) {
+        g_car_orig[k] = vt[k][8]; g_car_slot[k] = vt[k] + 8;
+        vt[k][8] = (unsigned long)(k ? &car_hook_power : &car_hook_clamp);   /* one aligned store */
+    }
+}
+static void car_state_restore() {
+    for (int k = 0; k < 2; ++k) {
+        if (g_car_slot[k] && *g_car_slot[k] == (unsigned long)(k ? &car_hook_power : &car_hook_clamp)) *g_car_slot[k] = g_car_orig[k];
+        g_car_slot[k] = 0;
+    }
+    g_clamp = -1;
+}
+/* HMI thread, once: the value from before our hook, on the builds whose vehicle proxy getter is known. The property's
+ * vtable is checked first. */
+static void clamp_read() {
+    static const struct { const IbaXlat* xlat; unsigned long getter; unsigned clamp; } kVeh[] = {
+        {0, 0x08cc72e8U, 0xb44},                                                  /* 9283417A */
+        {kXlatE60, 0x08cc643cU, 0xb44}, {kXlatF30, 0x08cc76f0U, 0xb44},           /* B1107 1121A, 1123S */
+        {kXlatF10Q, 0x08cc76f0U, 0xb44}, {kXlat1123Q, 0x08cc76f0U, 0xb44}, {kXlat1123O, 0x08cc73d4U, 0xb44},
+        {kXlatC13, 0x08bd3cacU, 0xb44}, {kXlatB1009, 0x08bd3cacU, 0xb44},         /* B1009-500-1019C */
+        {kXlat0947B, 0x08a2e230U, 0xb3c}, {kXlatB0909, 0x089b0804U, 0x239c}};
+    const IbaProfile* p = iba_profile_select();
+    if (g_clamp >= 0 || !g_car_slot[0] || !p || pthread_self() != g_iba_tid) return;
+    for (unsigned i = 0; i < sizeof kVeh / sizeof kVeh[0]; ++i) {
+        if (p->xlat != kVeh[i].xlat) continue;
+        char* prop = (char*)((void* (*)(int))kVeh[i].getter)(0);
+        if (prop) prop += kVeh[i].clamp;
+        if (prop && *(unsigned long*)prop == (unsigned long)(g_car_slot[0] - 6)) clamp_set(prop, "ignition at start (0 off, 1/2 on)");
+        else alog("ignition: vehicle proxy not as expected");
+        break;
+    }
+    if (g_clamp < 0) alog("ignition not known: autoconnect does not wait for it");
+}
 static void keys_install() {
     if (g_keys_tried) return;
     g_keys_tried = 1;
@@ -2568,6 +2837,23 @@ typedef unsigned (*ParcelSize)(const bmw::Parcel*);
 typedef const unsigned char* (*ParcelRaw)(const bmw::Parcel*);
 static ParcelSize parcel_size = 0;
 static ParcelRaw parcel_raw = 0;
+static unsigned g_tui8_down = 0;   /* B1009 8-byte parcels: button pressed and sent to the phone */
+/* B1009 (2010 framework, 1019C / 1023x) key parcel: CTerminalUIState::onKeyInputEvent's Map (11 key, 12 pressed,
+ * 13 long press) written in the order of its hash buckets, (id ror 4) % 17, so 13, 12, 11 (0x08ce78c4 in 1019C):
+ *   [u16 action] [u8 long press] [u8 pressed] [u16 detents] [u16 key], big-endian, a bool is 0 / 255.
+ * Pressed as on the C1A, whose onKeyInputEvent is the same code: every click there is 1 and then 0, ~130 ms later
+ * (car logs). Rotary 13/14: one event per move with pressed 0, detents 0 = 1. */
+struct Tui8Key { unsigned action, longpress, pressed, steps, key; };
+enum { TUI8_OK = 0, TUI8_ACTION, TUI8_FLAGS, TUI8_KEY };
+static int tui8_parse(const unsigned char* b, Tui8Key* k) {
+    k->action = (unsigned)b[0] << 8 | b[1];
+    k->longpress = b[2] != 0; k->pressed = b[3] != 0;
+    k->steps = (unsigned)b[4] << 8 | b[5]; if (!k->steps) k->steps = 1;
+    k->key = (unsigned)b[6] << 8 | b[7];
+    if (k->action != AA_KEYS) return TUI8_ACTION;
+    for (int i = 2; i < 4; ++i) if (b[i] > 1 && b[i] != 255) return TUI8_FLAGS;
+    return k->key == 2 || (k->key >= 8 && k->key <= 14) ? TUI8_OK : TUI8_KEY;
+}
 static void parcel_reader_init() {
     if (parcel_size && parcel_raw) return;
     for (int i = 0; i < 2; ++i) {
@@ -2584,6 +2870,44 @@ static bool onLegacyParcel(const bmw::Parcel& p, bool focus) {
     if (!focus && (g_tui_slot || g_cam_view)) return false;
     const unsigned len = parcel_size(&p);
     unsigned key = 0;
+    if (!focus && len == 8u) {
+        const unsigned char* b = parcel_raw(&p);
+        if (!b) return false;
+        Tui8Key k;
+        const int ok = tui8_parse(b, &k);
+        static unsigned dumped = 0;
+        if (dumped < 40 || ok == TUI8_FLAGS) {             /* raw bytes: layout and press / release order check */
+            static const char hx[] = "0123456789abcdef";
+            char t[56]; unsigned n = put_str(t, 0, "TerminalUI 8-byte parcel ");
+            for (int i = 0; i < 8; ++i) { t[n++] = hx[b[i] >> 4]; t[n++] = hx[b[i] & 15]; }
+            t[n] = 0; alog(t); if (dumped < 40) ++dumped;
+        }
+        key = k.key;
+        if (ok == TUI8_ACTION) { alog_val("TerminalUI ignored 8-byte parcel, action", (int)k.action); return false; }
+        if (ok == TUI8_FLAGS) { alog("TerminalUI ignored 8-byte parcel, flags"); return false; }
+        if (ok == TUI8_KEY) { alog_val("TerminalUI ignored key", key); return false; }
+        const unsigned valid = (1u << 11) | (1u << 12);
+        unsigned v[16] = {0};
+        v[11] = key;
+        if (key < 13 && !k.pressed) {                      /* release: only of a press the phone got */
+            if (g_tui8_down != key) return false;
+            g_tui8_down = 0;
+            key_dispatch(0, v, valid);
+            return false;
+        }
+        if (k.longpress && g_tui8_down == key) return false;   /* long-press notice of a key already down */
+        v[12] = 1;
+        if (g_focus_left && !g_live_user) { key_dispatch(0, v, valid); return false; }
+        if (page_back()) return false;
+        if (!g_live_disp || !g_live_user) return false;
+        if (key >= 13) {
+            for (unsigned i = 0; i < (k.steps < 8 ? k.steps : 8); ++i) key_dispatch(0, v, valid);
+            return false;
+        }
+        g_tui8_down = key;
+        key_dispatch(0, v, valid);
+        return false;
+    }
     if (!focus && len == 4u) {
         /* B0909-500-0920E and some B1003-500-0947B: the key alone, a 4-byte big-endian uint32. Rotary 13/14 once
            per detent; buttons and tilts {2, 8..12} once, on release or long press, with no press of their own;
@@ -2696,6 +3020,7 @@ static void hmi_start(bmw::PluginApp* app) {
     KeyHandler keys = {app, &onKeys}, focus = {app, &onFocus}, page = {app, &onPageFocus};
     map_handlers_init(app, keys, focus, page);
     tui_hook_install();                                  /* E90 C13 only */
+    car_state_install();
     location_init(app);
     u16_init();
     g_hmi_tid = pthread_self();
@@ -2716,6 +3041,7 @@ static bool hmi_stop(void* app) {
     if (!poll_join()) return false;
     keys_restore();
     tui_hook_restore();
+    car_state_restore();
     auto_runtime_shutdown();
     if (g_iba_target_live && pthread_self() == g_iba_tid) {
         typedef void (*Dtor)(void*); ((Dtor)iba_a(0x08d6ed6cUL))(g_iba_target); g_iba_target_live = 0;
@@ -2731,6 +3057,8 @@ static bool hmi_action(unsigned id, void* app, const bmw::Parcel& p) {
     case ACTION_AUDIO: return onSwitchAudio(app, p);
     case ACTION_LOGS: return onLogs(app, p);
     case ACTION_AUTO: return onAuto(app, p);
+    case ACTION_NIGHT_FIRST: case ACTION_NIGHT_FIRST + 1: case ACTION_NIGHT_FIRST + 2: case ACTION_NIGHT_FIRST + 3:
+        return onNight(app, p, (int)id - ACTION_NIGHT_FIRST);
     default: return false;
     }
 }

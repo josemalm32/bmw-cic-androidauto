@@ -16,4 +16,7 @@ void aa_iousb_learn(void);
 int aa_iousb_stop(aa_log_fn lg);
 /* Starts io-usb as the CIC's starter does and waits for its name. 0 or -1. */
 int aa_iousb_start(aa_log_fn lg);
+/* CPU time io-usb has used so far, in ns, for the PERF line; 0 = not known. Looks for its pid only once per session
+ * (start = 1). */
+unsigned long long aa_iousb_cpu(int start);
 #endif

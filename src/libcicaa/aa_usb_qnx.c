@@ -10,6 +10,10 @@
 #include <time.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <sys/neutrino.h>
+#include <sys/syspage.h>
 #include <sys/usbdi.h>
 #include "aa_core.h"
 #include "aa_usb.h"
@@ -35,6 +39,8 @@ static volatile int g_dead;
 static usbd_device_instance_t g_dead_inst, g_acc_inst;
 static volatile unsigned g_last_in;
 static int g_acc_gen;                /* g_gen when the accessory was attached */
+static struct usbd_device *g_acc;
+static volatile int g_gone;         /* the attached accessory was reported removed: no transfer waits for it */
 extern int g_aa_unclean;             /* aa_core.c: the last session ended without a goodbye */
 static unsigned mono_ms(void)
 {
@@ -55,9 +61,10 @@ static void ins(struct usbd_connection *c, usbd_device_instance_t *in)
                (unsigned)in->ident.dclass, (unsigned)in->ident.subclass, (unsigned)in->ident.protocol,
                (int)in->config, (int)in->iface);
 }
+static void wake_removed(void);
 static void rem(struct usbd_connection *c, usbd_device_instance_t *in)
 {
-    int i;
+    int i, gone;
     (void)c;
     pthread_mutex_lock(&g_mx);
     for (i = 0; i < g_ninst; ++i)
@@ -68,8 +75,11 @@ static void rem(struct usbd_connection *c, usbd_device_instance_t *in)
     if (g_dead && g_dead_inst.path == in->path && g_dead_inst.devno == in->devno)
         g_dead = 0;              /* io-usb still reports: it is alive, no restart needed */
     ++g_gen;
+    gone = g_acc && !g_gone && g_acc_inst.path == in->path && g_acc_inst.devno == in->devno;
+    if (gone) g_gone = 1;
     pthread_mutex_unlock(&g_mx);
-    if (LG) LG("USB REMOVE path=%d devno=%d", in->path, in->devno);
+    if (LG) LG("USB REMOVE path=%d devno=%d%s", in->path, in->devno, gone ? " (the AA accessory)" : "");
+    if (gone) wake_removed();
 }
 
 static struct usbd_connection *g_conn;
@@ -77,6 +87,18 @@ static struct usbd_device *g_acc;
 static struct usbd_pipe *g_pin, *g_pout;
 static struct usbd_urb *g_urb_in, *g_urb_out;
 static unsigned char *g_bin, *g_bout;
+/* libusbdi's memory is mapped PROT_NOCACHE: every load of a received byte goes to the bus. The bytes are read through
+ * a second, cached mapping of the same physical pages (idea and cache rules from the CarPlay port's usb_qnx.c): what
+ * arrived is ocbi'd before its first load, and nothing is ever written through the view, so no dirty line can land
+ * on a later transfer. g_bin starts on a cache line inside g_bin_mem (usbd_alloc returns page + 8). */
+#define IN_SIZE 16384
+#define OC_LINE 32u
+static unsigned char *g_bin_mem;
+static const unsigned char *g_view;      /* NULL: read g_bin itself */
+static void *g_view_map;
+static size_t g_view_len;
+static int g_view_bad;                   /* the view once differed from the buffer: not used again */
+static unsigned g_view_checks;           /* completions still compared with the uncached buffer */
 
 static int ctl(struct usbd_device *dev, struct usbd_pipe *p, int dir_in, int req, int val, int idx,
                void *data, int len)
@@ -135,6 +157,7 @@ static int find_inst(int vid_acc_only, usbd_device_instance_t *out)
 
 #define AOA_START_FAILED (-3)
 #define AOA_START_TRIES 3
+#define AOA_ASKS 4             /* accepted STARTs per open: each one can bring AA up on the phone */
 /* AOA protocol (> 0) once START was accepted, else < 0 */
 static int aoa_switch(usbd_device_instance_t *in)
 {
@@ -164,15 +187,66 @@ static int aoa_switch(usbd_device_instance_t *in)
     return rc < 0 ? AOA_START_FAILED : proto;
 }
 
+static void line_invalidate(const unsigned char *p, unsigned n)
+{
+#ifdef __SH4__
+    const unsigned char *end = p + n;
+    for (; p < end; p += OC_LINE) __asm__ __volatile__("ocbi @%0" : : "r"(p) : "memory");
+#else
+    (void)p; (void)n;
+#endif
+}
+static void view_close(void)
+{
+    if (g_view_map) munmap(g_view_map, g_view_len);
+    g_view_map = 0; g_view = 0;
+}
+/* ns per 100 bytes of memcpy from src, best of 3 */
+static unsigned read_cost(unsigned char *tmp, const unsigned char *src, unsigned n, int cold)
+{
+    unsigned long long hz = SYSPAGE_ENTRY(qtime)->cycles_per_sec, best = ~0ULL, t;
+    int i;
+    for (i = 0; i < 3; ++i) {
+        if (cold) line_invalidate(src, n);
+        t = ClockCycles(); memcpy(tmp, src, n); t = ClockCycles() - t;
+        if (t < best) best = t;
+    }
+    return hz ? (unsigned)(best * 1000000000ULL / hz * 100u / n) : 0;
+}
+/* Before the first request: nothing may be arriving in g_bin yet. */
+static void view_open(void)
+{
+    off64_t phys = 0;
+    size_t contig = 0, off;
+    unsigned char *tmp;
+    void *m;
+    if (g_view_bad) return;
+    if (mem_offset64(g_bin, NOFD, IN_SIZE, &phys, &contig) != 0 || contig < IN_SIZE) {
+        LG("USB in: read uncached (errno=%d contiguous=%u)", errno, (unsigned)contig);
+        return;
+    }
+    off = (size_t)(phys & 4095);
+    g_view_len = (off + IN_SIZE + 4095) & ~(size_t)4095;
+    m = mmap64(0, g_view_len, PROT_READ | PROT_WRITE, MAP_PHYS | MAP_SHARED, NOFD, phys - (off64_t)off);   /* ocbi counts as a write */
+    if (m == MAP_FAILED) { LG("USB in: read uncached (mmap errno=%d)", errno); return; }
+    g_view_map = m; g_view = (const unsigned char *)m + off;
+    g_view_checks = 64;
+    if ((tmp = malloc(8192)) != 0) {
+        LG("USB in: cached view, ns per 100 bytes: uncached %u, cached %u", read_cost(tmp, g_bin, 8192, 0),
+           read_cost(tmp, g_view, 8192, 1));
+        free(tmp);
+    }
+}
+
 static int open_accessory(usbd_device_instance_t *in)
 {
     struct usbd_desc_node *root = 0, *node;
     usbd_descriptors_t *d;
     int i, rc;
+    g_acc_inst = *in; g_gone = 0;    /* before the attach: a removal right after it is seen */
     rc = usbd_attach(g_conn, in, 0, &g_acc);
     LG("ACC attach rc=%d", rc);
     if (rc) return -1;
-    g_acc_inst = *in;
     g_acc_gen = g_gen;
     g_last_in = mono_ms();
     usbd_interface_descriptor(g_acc, (_uint8)in->config, (_uint8)in->iface, (_uint8)in->alternate, &root);
@@ -186,8 +260,11 @@ static int open_accessory(usbd_device_instance_t *in)
     LG("ACC pipes in=%p out=%p", (void *)g_pin, (void *)g_pout);
     if (!g_pin || !g_pout) return -2;
     g_urb_in = usbd_alloc_urb(0); g_urb_out = usbd_alloc_urb(0);
-    g_bin = usbd_alloc(16384); g_bout = usbd_alloc(16384 + 64);
-    return (g_urb_in && g_urb_out && g_bin && g_bout) ? 0 : -3;
+    g_bin_mem = usbd_alloc(IN_SIZE + OC_LINE); g_bout = usbd_alloc(16384 + 64);
+    if (!g_urb_in || !g_urb_out || !g_bin_mem || !g_bout) return -3;
+    g_bin = (unsigned char *)(((unsigned long)g_bin_mem + OC_LINE - 1) & ~(unsigned long)(OC_LINE - 1));
+    view_open();
+    return 0;
 }
 
 /* usbd_io() is asynchronous on this io-usb (car log: bulk OUT returned rc=0 with
@@ -218,8 +295,15 @@ void aa_usb_wake_input(void)
     pthread_cond_signal(&g_win.c);
     pthread_mutex_unlock(&g_win.m);
 }
-/* 1 = completed, 0 = timeout or input */
-static int xw_wait(xw_t *w, int ms)
+static void wake_removed(void)
+{
+    xw_t *w[2];
+    int i;
+    w[0] = &g_win; w[1] = &g_wout;
+    for (i = 0; i < 2; ++i) { pthread_mutex_lock(&w[i]->m); pthread_cond_broadcast(&w[i]->c); pthread_mutex_unlock(&w[i]->m); }
+}
+/* 1 = completed, 0 = timeout, input or removed */
+static int xw_wait(xw_t *w, int ms, int live)   /* live: also ends when the accessory is removed */
 {
     struct timespec ts;
     int r = 0;
@@ -229,10 +313,10 @@ static int xw_wait(xw_t *w, int ms)
     if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
     pthread_mutex_lock(&w->m);
     if (w == &g_win && ms > 0 && ms <= 5) {
-        while (!w->done && !input_wake && r == 0) r = pthread_cond_timedwait(&w->c, &w->m, &ts);
+        while (!w->done && !input_wake && !(live && g_gone) && r == 0) r = pthread_cond_timedwait(&w->c, &w->m, &ts);
         input_wake = 0;
     } else {
-        while (!w->done && r == 0) r = pthread_cond_timedwait(&w->c, &w->m, &ts);
+        while (!w->done && !(live && g_gone) && r == 0) r = pthread_cond_timedwait(&w->c, &w->m, &ts);
     }
     r = w->done;
     pthread_mutex_unlock(&w->m);
@@ -252,7 +336,7 @@ static int t_send(void *ctx, const unsigned char *b, int n)
 {
     _uint32 st = 0, got = 0;
     int rc;
-    if (g_dead) return -1;           /* do not wait 5 s again on a dead link */
+    if (g_dead || g_gone) return -1; /* do not wait 5 s again on a dead link */
     (void)ctx;
     if (n > 16384 + 64) return -1;
     memcpy(g_bout, b, n);
@@ -260,8 +344,8 @@ static int t_send(void *ctx, const unsigned char *b, int n)
     usbd_setup_bulk(g_urb_out, URB_DIR_OUT, g_bout, n);
     rc = usbd_io(g_urb_out, g_pout, xfer_cb, &g_wout, USBD_TIME_INFINITY);
     if (rc) { LG("USB bulk out submit rc=%d", rc); return -1; }
-    if (!xw_wait(&g_wout, 5000)) {
-        if (mono_ms() - g_last_in >= DEAD_MS) {
+    if (!xw_wait(&g_wout, 5000, 1)) {
+        if (!g_gone && mono_ms() - g_last_in >= DEAD_MS) {
             int first;
             pthread_mutex_lock(&g_mx);
             first = !g_dead; g_dead = 1; g_dead_inst = g_acc_inst;
@@ -273,9 +357,9 @@ static int t_send(void *ctx, const unsigned char *b, int n)
             }
             return -1;           /* no abort: it would wait for a wedged io-usb */
         }
-        LG("USB bulk out timeout (phone not reading)");
+        LG(g_gone ? "USB bulk out: accessory removed" : "USB bulk out timeout (phone not reading)");
         usbd_abort_pipe(g_pout);
-        xw_wait(&g_wout, 500);
+        xw_wait(&g_wout, 500, 0);
         return -1;
     }
     rc = usbd_urb_status(g_urb_out, &st, &got);
@@ -299,6 +383,19 @@ static int post_in(void)
     return 0;
 }
 
+/* After a completion, before its first load: the stale lines go. */
+static void view_arrived(unsigned got)
+{
+    if (!g_view || !got) return;
+    line_invalidate(g_view, got);
+    if (!g_view_checks) return;
+    --g_view_checks;
+    if (memcmp(g_view, g_bin, got)) {
+        g_view = 0; g_view_bad = 1;      /* unmapped at close */
+        LG("USB in: the cached view differs, reading uncached from now on");
+    }
+}
+
 static int t_recv(void *ctx, unsigned char *b, int n, int timeout_ms)
 {
     _uint32 st = 0, got = 0;
@@ -307,12 +404,12 @@ static int t_recv(void *ctx, unsigned char *b, int n, int timeout_ms)
     (void)ctx;
     if (g_rem_len) {
         int k = (int)g_rem_len < n ? (int)g_rem_len : n;
-        memcpy(b, g_bin + g_rem_off, k); g_rem_off += k; g_rem_len -= k;
+        memcpy(b, (g_view ? g_view : g_bin) + g_rem_off, k); g_rem_off += k; g_rem_len -= k;
         if (live && !g_rem_len) (void)post_in();
         return k;
     }
-    if (post_in()) return -1;
-    if (!xw_wait(&g_win, timeout_ms)) return 0;     /* still pending: keep it */
+    if ((g_gone && !g_in_pending) || post_in()) return -1;
+    if (!xw_wait(&g_win, timeout_ms, 1)) return g_gone ? -1 : 0;     /* still pending: keep it */
     g_in_pending = 0;
     quiet_ms = mono_ms() - g_last_in;
     g_last_in = mono_ms();
@@ -322,8 +419,9 @@ static int t_recv(void *ctx, unsigned char *b, int n, int timeout_ms)
     }
     urc = usbd_urb_status(g_urb_in, &st, &got);
     if ((st & USBD_URB_STATUS_MASK) != USBD_STATUS_CMP) { log_xfer("in", st, got, 16384, urc, quiet_ms); return -1; }
+    view_arrived(got);
     if ((int)got > n) { g_rem_off = n; g_rem_len = got - n; got = n; }
-    memcpy(b, g_bin, got);
+    memcpy(b, g_view ? g_view : g_bin, got);
     /* A failed speculative post is retried by the next receive. Always
        deliver the bytes already copied, even across a disconnect. */
     if (live && got && !g_rem_len) (void)post_in();
@@ -377,10 +475,9 @@ int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
     usbd_connect_parm_t cp;
     usbd_hcd_info_t hi;
     usbd_device_instance_t in;
-    int rc, s, switched = 0, start_failed = 0, asked_s = -1, asked_gen = 0;
+    int rc, s, switched = 0, start_failed = 0, asked_s = -1, asked_gen = 0, asks = 0;
     LG = lg;
     take_bus();   /* the autoconnect watcher's connection is closed here, never reused */
-    aa_iousb_learn();
     if (g_conn && dead_restart() != 0) return -1;
     memset(&cp, 0, sizeof cp);
     cp.vusb = USB_VERSION; cp.vusbd = USBD_VERSION;
@@ -392,6 +489,9 @@ int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
     if (usbd_hcd_info(g_conn, &hi) == 0)
         lg("USB hcd ctrl=%.8s caps=0x%x ndev=%d", hi.controller, (unsigned)hi.capabilities, hi.ndev);
     sleep(1);   /* let existing devices be reported (1 s is enough; was 2) */
+    /* Opens /proc/<pid>/as of every process, on the first session of a boot. Not earlier: the plugin starts dspload
+     * in the first moments of the session, and one of those starts failed during this walk (car 2026-12-25). */
+    aa_iousb_learn();
     for (s = 0; s < wait_s; ++s) {
         if (find_inst(1, &in)) {
             if (!switched && !start_failed && g_aa_unclean) {
@@ -418,19 +518,24 @@ int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
             lg("USB accessory present vid=%04x pid=%04x", (unsigned)in.ident.vendor, (unsigned)in.ident.device);
             st("AA: AOA accessory detected");
             sleep(1);
-            if (open_accessory(&in) == 0) {
+            /* Wireless adapters leave the bus 0.4 to 1.2 s after they appeared and are back as a plain phone 4 to
+               5 s later (car 2026-12-24: 3 of 9 connections ended here as "No phone"): keep waiting, and ask again. */
+            if (!find_inst(1, &in)) { lg("USB accessory gone before it was opened: waiting for it"); continue; }
+            rc = open_accessory(&in);
+            if (rc == 0) {
                 t->ctx = 0; t->send = t_send; t->recv = t_recv;
                 return 0;
             }
+            if (rc == -1 && s + 1 < wait_s) { g_acc = 0; lg("USB accessory not attached: waiting for it"); sleep(1); continue; }
             return -3;
         }
         /* Asked once, then back as a plain phone after a bus change (loose cable): ask again. 3 s: the
            normal way to the accessory takes 1 to 2. */
-        if ((!switched || (asked_s >= 0 && g_gen != asked_gen && s - asked_s >= 3)) && find_inst(0, &in)) {
+        if ((!switched || (asked_s >= 0 && asks < AOA_ASKS && g_gen != asked_gen && s - asked_s >= 3)) && find_inst(0, &in)) {
             if (switched) lg("USB the phone came back as a phone: AOA asked again");
             st("AA: phone detected, switching to AOA");
             rc = aoa_switch(&in);
-            if (rc > 0) { switched = 1; g_aa_unclean = 0; asked_s = s; asked_gen = g_gen; }   /* enumerated again: no old session */
+            if (rc > 0) { switched = 1; ++asks; g_aa_unclean = 0; asked_s = s; asked_gen = g_gen; }   /* enumerated again: no old session */
             else if (rc == AOA_START_FAILED) {
                 if (++start_failed >= AOA_START_TRIES) switched = 1;
                 lg("AOA START failed, attempt %d of %d", start_failed, AOA_START_TRIES);
@@ -457,7 +562,7 @@ int aa_usb_reset(void)
 {
     int rc;
     if (!g_acc || g_dead) return -1;   /* a dead link: usbd_reset_device would wait for io-usb */
-    if (g_in_pending && g_pin) { usbd_abort_pipe(g_pin); xw_wait(&g_win, 500); g_in_pending = 0; }
+    if (g_in_pending && g_pin) { usbd_abort_pipe(g_pin); xw_wait(&g_win, 500, 0); g_in_pending = 0; }
     g_rem_len = 0;
     rc = usbd_reset_device(g_acc);
     if (LG) LG("V61 USB reset of the phone rc=%d", rc);
@@ -467,22 +572,23 @@ int aa_usb_reset(void)
 void aa_usb_close(void)
 {
     g_rem_len = 0;
+    view_close();       /* our own mapping, not io-usb's */
     if (g_dead) {   /* nothing of it is touched (it may wait for a wedged io-usb); the connection stays for
                        the next open, which restarts io-usb or closes it (dead_restart) */
         if (LG) LG("USB close: dead link, pipes and connection left for the io-usb restart");
-        g_pin = g_pout = 0; g_acc = 0; g_urb_in = g_urb_out = 0; g_bin = g_bout = 0; g_in_pending = 0; g_rem_len = 0;
+        g_pin = g_pout = 0; g_acc = 0; g_urb_in = g_urb_out = 0; g_bin = g_bin_mem = g_bout = 0; g_in_pending = 0; g_rem_len = 0;
         release_bus();
         return;
     }
-    if (g_in_pending && g_pin) { usbd_abort_pipe(g_pin); xw_wait(&g_win, 500); g_in_pending = 0; }
+    if (g_in_pending && g_pin) { usbd_abort_pipe(g_pin); xw_wait(&g_win, 500, 0); g_in_pending = 0; }
     if (g_pin) usbd_close_pipe(g_pin);
     if (g_pout) usbd_close_pipe(g_pout);
     if (g_acc) usbd_detach(g_acc);
     if (g_urb_in) usbd_free_urb(g_urb_in);
     if (g_urb_out) usbd_free_urb(g_urb_out);
-    if (g_bin) usbd_free(g_bin);
+    if (g_bin_mem) usbd_free(g_bin_mem);
     if (g_bout) usbd_free(g_bout);
-    g_pin = g_pout = 0; g_acc = 0; g_urb_in = g_urb_out = 0; g_bin = g_bout = 0;
+    g_pin = g_pout = 0; g_acc = 0; g_urb_in = g_urb_out = 0; g_bin = g_bin_mem = g_bout = 0;
     if (g_conn) usbd_disconnect(g_conn);
     g_conn = 0;
     forget_devices();

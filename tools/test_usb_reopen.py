@@ -17,6 +17,7 @@ code = r"""
 #define AA_USB_WAS_RESET (-4)
 #define AOA_START_FAILED (-3)
 #define AOA_START_TRIES 3
+#define AOA_ASKS 4
 typedef struct {struct {unsigned vendor,device;} ident;} usbd_device_instance_t;
 typedef struct {int n;void *i,*r,*e;} usbd_funcs_t;
 typedef struct {unsigned v,d,c,s,p;} usbd_device_ident_t;
@@ -29,7 +30,7 @@ static aa_log_fn LG;
 static void *g_conn,*g_acc;
 static int g_aa_unclean,g_gen;
 /* the mock phone: accessory now?, START results, when it changes over */
-static int acc,starts,start_fails,resets,attach_rc,opened,slept,loose,bump;
+static int acc,starts,start_fails,resets,attach_rc,opened,slept,loose,bump,flap,vanish;
 static void lg(const char *f,...){(void)f;} static void st(const char *s){(void)s;}
 static void ins(void){} static void rem(void){} static void take_bus(void){}
 #define aa_usb_power_log(...) ((void)0)
@@ -41,8 +42,8 @@ static int usbd_hcd_info(void *c,usbd_hcd_info_t *h){(void)c;(void)h;return 1;}
 static int usbd_attach(void *c,usbd_device_instance_t *i,int n,void **d){(void)c;(void)i;(void)n;if(!attach_rc)*d=&acc;return attach_rc;}
 static unsigned sleep(unsigned s){slept+=s;return 0;}
 static int find_inst(int want_acc,usbd_device_instance_t *o){memset(o,0,sizeof *o);if(bump){bump=0;++g_gen;}return want_acc==acc;}
-static int aoa_switch(usbd_device_instance_t *i){(void)i;++starts;if(start_fails){--start_fails;return AOA_START_FAILED;}if(loose){--loose;bump=1;return 2;}acc=1;return 2;}
-static int open_accessory(usbd_device_instance_t *i){(void)i;++opened;return 0;}
+static int aoa_switch(usbd_device_instance_t *i){(void)i;++starts;if(start_fails){--start_fails;return AOA_START_FAILED;}if(loose){--loose;bump=1;return 2;}acc=1;if(vanish){--vanish;flap=1;}return 2;}
+static int open_accessory(usbd_device_instance_t *i){(void)i;++opened;if(flap){flap=0;acc=0;bump=1;return -1;}return 0;}
 static int aa_usb_reset(void){assert(g_acc);++resets;acc=0;return 0;}
 static int t_send,t_recv;
 #define t_send ((void*)&t_send)
@@ -63,6 +64,8 @@ int main(void){
     assert(run(0,0,2,0)==0 && starts==3 && opened==1);                     /* START accepted at the third try */
     assert(run(0,0,99,0)==-2 && starts==3 && !opened);                     /* refused: asked 3 times only */
     loose=1; assert(run(0,0,0,0)==0 && starts==2 && opened==1);            /* loose cable: back as a phone, asked again */
+    vanish=1; assert(run(0,0,0,0)==0 && starts==2 && opened==2);           /* wireless adapter gone at the attach, back as a phone */
+    vanish=99; assert(run(0,0,0,0)==-2 && starts==4 && opened==4); vanish=0; /* always: 4 STARTs at most */
     return 0;
 }
 """

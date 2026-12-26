@@ -10,6 +10,7 @@ code = """
 #include <assert.h>
 #include <pthread.h>
 #include <time.h>
+#include <stdio.h>
 static int aal1_logs=1, logs;
 #define LOGI(...) (++logs)
 """ + source[source.index('/* Monotonic low word'):source.index('static void *flip_main')] + """
@@ -27,9 +28,13 @@ int main(void) {
     assert(flip_pct(&report_stats,50)==40 && flip_pct(&report_stats,95)==40 && flip_pct(&report_stats,99)==60);
     assert(report_stats.ready_sum==125*16000 && report_stats.wait_sum==125*8000);
     assert(logs==0);
-    flip_report(); flip_report(); assert(logs==2);
+    flip_report(); flip_report(); assert(logs==3);
     flip_note(&s,t+120000,0,500,127);
     assert(s.n==1 && !s.tagged && s.maxgap==120000 && flip_pct(&s,99)==101);
+    /* pauses: rest after a flip, 2 ms while pictures come, slower on a still picture, nearly none without AA */
+    assert(flip_pause_us(1,0,0)==10000 && flip_pause_us(1,0,10000)==2000 && flip_pause_us(1,0,199999)==2000);
+    assert(flip_pause_us(1,0,200000)==5000 && flip_pause_us(1,1,0)==1000);
+    assert(flip_pause_us(0,0,0)==50000 && flip_pause_us(0,1,0)==50000);
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

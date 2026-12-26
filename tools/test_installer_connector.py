@@ -95,15 +95,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "CONNECTOR 124 (build)" in log and flash_id() == "124" and reboots() == 8
     prof.write_text("B0909-500-0920E (Build 84)\n")
     log = run(**old)
-    assert "CONNECTOR 137 (build)" in log and flash_id() == "137" and reboots() == 9
+    assert "CONNECTOR 136 (build)" in log and flash_id() == "136" and reboots() == 9
     log = run(**old)                               # settled: no more restarts
-    assert flash_id() == "137" and reboots() == 9
+    assert flash_id() == "136" and reboots() == 9
+    (usb/"connector.txt").write_bytes(b"137\r\n")
+    log = run(**old); (usb/"connector.txt").unlink()
+    assert "CONNECTOR 137 (stick)" in log and flash_id() == "137" and reboots() == 10
+    log = run(**old)                               # 137 is CarPlay's: given up without the file
+    assert "CONNECTOR 136 (build)" in log and flash_id() == "136" and reboots() == 11
     (usb/"connector.txt").write_bytes(b"99\r\n")
     run(**old); (usb/"connector.txt").unlink()
     log = run(**old)                               # an id forced once stays without the file
-    assert "CONNECTOR 99 (build)" in log and flash_id() == "99" and reboots() == 10
+    assert "CONNECTOR 99 (build)" in log and flash_id() == "99" and reboots() == 12
     prof.write_text("B1107-501-1123L (Build 32)\n")
     auto.write_text("0 ok\n")
     log = run(is_loaded=True)                      # other builds, as before: the id that loads is kept
-    assert "PLUGIN_LOADED connector 99" in log and "(build)" not in log and flash_id() == "99" and reboots() == 11   # hd.on is back
+    assert "PLUGIN_LOADED connector 99" in log and "(build)" not in log and flash_id() == "99" and reboots() == 13   # hd.on is back
 print("PASS connector auto id: wait, REMOTE_HMI gate, try, give up, re-arm, keep found id, stick override, 2009 builds")

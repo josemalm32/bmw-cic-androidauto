@@ -6,12 +6,38 @@
 
 - **HmiMain B1107-501-1123O (Build 38) profile.**
 - **`dra300_packs.txt` on the stick** is installed like the other settings (AA Audio latency).
+- **Day/Night page** in the plugin's menu: `Auto (car)`, `Auto (phone)`, `Day` or `Night` for Android
+  Auto's theme. `Auto (car)` follows the sun at the car's position. Default: `Auto (phone)`, as before.
+- **Autoconnect waits for the ignition** where the CIC reports it.
+- The car's position is no longer written to the logs.
 - **`INSTALL:` line** at the end of `AAINSTALL.TXT`: `OK`, or the step that stopped it.
+
+### Performance
+
+- **Less host CPU spent on waiting**: the thread that shows the pictures rests after each one, looks less often at
+  a still picture and nearly stops once AA is closed (it kept polling until the CIC was switched off); `cicaalive`
+  asks procnto for its stop file and its parent every 50-100 ms instead of at every turn.
+- **`PERF` lines** (logs on) for `procnto`, the session thread, `io-usb`, the picture thread and `aadsp`.
 
 ### Fixes
 
+- **No picture, then 800x480, when the decoder was not loaded into the DSP**: starting `dspload` is tried again and
+  its error goes to `plugin.log`; the display waits for it, and 720p is allowed again once it is loaded. The search
+  for `io-usb` no longer runs at the same moment.
+- **Connect waited up to two minutes after the CIC started**: 5 s of calm are enough for it. Autoconnect still waits
+  for 15 s.
+- **No picture until Disconnect and Connect after the video DSP got stuck**: Connect, or opening AA again, reboots
+  the DSP first.
+- **Less CPU while receiving**: the USB data is read through the processor's cache.
+- **A data record that fails its check is computed once more** before the session is given up. If it fails again,
+  `cicaa.log` gets an `AA bad record` line with the record's header and counters (issues 150, 166).
+- **CIC that restarted during an automatic start**: Autoconnect stays off for the next CIC start (Connect works),
+  tries once more after that and pauses if it happens again. A start only counts as good once the CIC's screen
+  answers.
+- **iDrive on the 2010 CICs** (B1009): the keys arrive in an 8-byte parcel, now read.
 - **Menu entry on the 2009 CICs** (B1003-500-0947B, B0909-500-0920E): the installer
-  picks the MOST connector id by build (124 / 137). `connector.txt` still wins.
+  picks the MOST connector id by build (124 / 136). `connector.txt` still wins. An AA with 137, the id of CarPlay, moves to 136:
+  delete a `connector.txt` with `137` from the stick.
 - **iDrive dead when AA started during the PDC / camera view**: the AA page is opened
   again after the view.
 - **MENU during the PDC / camera view** no longer loops between the menu and AA: AA

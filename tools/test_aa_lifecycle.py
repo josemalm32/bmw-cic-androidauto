@@ -27,7 +27,10 @@ static void alog_val(const char*,int) {}
 static int file_exists(const char*) { return 1; }
 static long mono_ms() { return now; }
 static int mock_join(int tid,void*) { assert(tid==8); ++joins; return join_error; }
-static int mock_spawn(int,const char*,...) { return 100 + ++launches; }
+static int refuse, unlinked;
+static int mock_spawn(int,const char*,...) { if(refuse){--refuse;errno=9;return -1;} return 100 + ++launches; }
+#define AAP_SD_ONLY "sd"
+#define unlink(x) (++unlinked)
 static int mock_wait(int pid,int* st,int flags) {
     assert(flags==WNOHANG && pid>0);
     if(outcome<0){errno=-outcome; return -1;}
@@ -69,7 +72,13 @@ int main() {
     /* stuck DSP: one "reboot" spawn, cleared; a failed reboot falls through to linked + on */
     g_dsp_stale=1;assert(dsp_patch_ensure() && launches==3 && !g_dsp_stale);
     g_dsp_stale=1;status=5<<8;assert(!dsp_patch_ensure() && launches==6 && !g_dsp_stale);
-    status=0;
+    /* dspload does not start: tried again; loading the image allows 720p again, "already linked" does not */
+    status=0;launches=unlinked=0;refuse=3;
+    assert(dsp_patch_ensure() && launches==1 && !refuse && !unlinked);
+    launches=0;refuse=8;
+    assert(dsp_patch_ensure() && launches==1 && unlinked==1);
+    launches=unlinked=0;refuse=16;
+    assert(!dsp_patch_ensure() && !launches && !refuse && !unlinked && g_patch_pid<=0); sleeps=1;
     g_patch_pid=120;outcome=0;quit_at=2;
     assert(patch_wait(400)==-1 && g_poll_quit && sleeps==2);
     g_poll_tid=8;g_poll_joinable=1;join_error=1;
@@ -83,3 +92,91 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["g++","-std=c++11","-x","c++","-","-o",str(exe)],input=code,text=True,check=True)
     subprocess.run([exe],check=True)
 print("PASS nonblocking AUX timeout, single child, DSP cancellation, poll join")
+
+# cicaalive exit 3 is noted wherever it is reaped, and the real poll loop reboots the DSP before the next display start.
+stuck = r"""
+#include <cassert>
+#include <cerrno>
+#include <cstring>
+#include <ctime>
+#include <string>
+#include <fcntl.h>
+#include <unistd.h>
+#define WNOHANG 64
+#define AAP_STOP "stop"
+#define AAP_PARK_FLAG "park"
+#define open(...) (-1)
+#define unlink(x) ((void)0)
+#define nanosleep(a,b) ((void)0)
+namespace bmw { struct PluginApp {}; }
+static bmw::PluginApp hmi, *g_app=&hmi;
+static std::string ev;
+static int tick, last, busy, video=1, reaped, wait_rc;
+static void (*on_tick)(int);
+static int g_dsp_pid, g_dra_mode, g_cam_resume, g_l1_shown, g_user_off;
+static volatile int g_live_user, g_focus_left, g_park_want, g_park_drop, g_auto_session, g_poll_quit, g_aa_polling, g_live_disp;
+static volatile int g_recover_n, g_recover_hidden, g_auto_unmark; static volatile unsigned g_recover_since;
+static void alog(const char*) {}
+static void alog_val(const char*,int) {}
+static int waitpid(int pid,int* st,int) { if(wait_rc<0){errno=ECHILD;return -1;} *st=reaped; return pid; }
+static const char* snap(const char*,char* b,unsigned) { b[0]=0; return b; }
+static bool str_eq(const char* a,const char* b) { return !strcmp(a,b); }
+static const char* startup_step(const char*,bool,bool,bool) { return ""; }
+static void show_step(bmw::PluginApp*,const char*) {}
+static void status_line(bmw::PluginApp*) {}
+static void keymap_load() {}
+static unsigned long aal1_flips() { return 0; }
+static long mono_ms() { return tick*1000L; }
+static void auto_end(int) {}
+static int dsess_want() { return 0; }
+static bool media_confirmed() { return false; }
+static int auto_busy_control() { return busy; }
+static int live_video_ready() { return video; }
+static void auto_request(int c) { ev+=c==1?'S':c==4?'X':'P'; if(c==1) g_live_disp=1; }
+static int busy_mock() { if(++tick>last) return 0; if(on_tick) on_tick(tick); return 1; }
+static int (*g_aa_busy)()=busy_mock; static int (*g_aa_proj)()=0; static int (*g_aa_lost)()=0;
+static const char* status_mock() { return ""; } static const char* (*g_aa_status)()=status_mock;
+static int dsp_patch_ensure();
+""" + part("static volatile int g_dsp_stale", "static int g_dsp_attempted") + part("static int live_reap()", "/* The HMI menu") + \
+"struct Backend {" + part("    int helper_status()", "};\n/* The AA page must be") + "};" + r"""
+static int bad;                           /* dsp_patch_ensure calls that fail */
+static int dsp_patch_ensure() { ev+=g_dsp_stale?'R':'l'; g_dsp_stale=0; if(bad){--bad;return 0;} return 1; }
+static void aa_poll_body();
+""" + part("static void aa_poll_body() {", "\n}\n") + "\n}\n" + r"""
+static void run(int n,void (*f)(int)) { ev=""; tick=0; last=n; on_tick=f; g_live_disp=busy=g_l1_shown=0; g_dsp_stale=0; aa_poll_body(); }
+static void dies(int t) {                 /* picture up, cicaalive exits 3, Connect pressed while it still closes */
+    if(t==3) { g_live_disp=0; busy=1; g_dsp_stale=1; }
+    if(t==4) assert(ev=="lS");            /* not restarted by itself */
+    if(t==5) g_start_ask=1;
+    if(t==7) { assert(ev=="lS"); busy=0; }
+}
+static void leaves(int t) {               /* left AA, exit 3 at the stop, back in the same session */
+    if(t==3) { g_live_user=0; }
+    if(t==4) { g_live_user=0; }
+    if(t==5) { g_live_disp=0; g_dsp_stale=1; g_park_want=0; }
+    if(t==7) g_live_user=1;
+}
+static void asks(int t) { if(t==9) { assert(ev=="llllll" && g_patch_bad); g_start_ask=1; } }
+static void healthy(int t) { if(t==3) g_live_disp=0; if(t==4) g_start_ask=1; }
+int main() {
+    Backend b;
+    reaped=3<<8; g_dsp_pid=7; assert(live_reap() && g_dsp_stale && !g_dsp_pid);
+    g_dsp_stale=0; g_dsp_pid=7; assert(b.helper_status()==2 && g_dsp_stale);
+    g_dsp_stale=0; reaped=0; g_dsp_pid=7; assert(b.helper_status()==1 && !g_dsp_stale);
+    reaped=1<<8; g_dsp_pid=7; assert(live_reap() && !g_dsp_stale);
+    wait_rc=-1; g_dsp_pid=7; assert(live_reap() && !g_dsp_stale);
+    run(10,dies); assert(ev=="lSRSX");
+    run(4,healthy); assert(ev=="lSX");                    /* DSP not stuck: no reboot, connect_aa starts it itself */
+    run(10,leaves); assert(ev.find('R')!=std::string::npos && ev.find("RS")!=std::string::npos);
+    /* image not loaded: no display on BMW's own one; tried again, five times and after Connect */
+    bad=1; run(5,0); assert(ev=="llSX" && !g_patch_bad);
+    bad=100; run(12,0); assert(ev=="llllll" && g_patch_bad);
+    bad=7; run(14,asks); assert(ev=="llllllllSX" && !g_patch_bad);
+    bad=0; g_live_user=0;
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    exe = Path(tmp)/"stuck.exe"
+    subprocess.run(["g++","-std=c++11","-x","c++","-","-o",str(exe)],input=stuck,text=True,check=True)
+    subprocess.run([exe],check=True)
+print("PASS stuck DSP noted at every exit, rebooted before the next display start")

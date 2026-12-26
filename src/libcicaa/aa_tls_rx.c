@@ -33,6 +33,62 @@ static mbedtls_gcm_context *direct_gcm(mbedtls_ssl_context *ssl)
     return (mbedtls_gcm_context *)t->cipher_ctx_dec.cipher_ctx;
 }
 
+aa_tls_rx_bad aa_tls_rx_last;
+unsigned aa_tls_rx_recovered;
+
+void aa_tls_rx_note(mbedtls_ssl_context *ssl, const unsigned char *in, size_t n)
+{
+    aa_tls_rx_bad *b = &aa_tls_rx_last;
+    size_t i, run = 0, end;
+    memset(b, 0, sizeof *b);
+    b->retried = -1;
+    b->avail = (unsigned)n;
+    memcpy(b->seq, ssl->in_ctr, 8);
+    if (n < REC_HDR + EXPLICIT_IV) return;
+    memcpy(b->hdr, in, REC_HDR);
+    memcpy(b->iv, in + REC_HDR, EXPLICIT_IV);
+    b->len = ((unsigned)in[3] << 8) | in[4];
+    end = REC_HDR + (size_t)b->len < n ? REC_HDR + (size_t)b->len : n;
+    for (i = REC_HDR + EXPLICIT_IV; i < end; i++) {
+        run = in[i] ? 0 : run + 1;
+        if (run > b->zero_run) { b->zero_run = (unsigned)run; b->zero_at = (unsigned)(i + 1 - run); }
+    }
+}
+
+/* A refused record, once more with mbedTLS's own GCM: 0 when the same bytes now
+ * authenticate (the first computation was wrong, not the data). Otherwise tells
+ * whether it belongs to a neighbouring counter; that one is never accepted. */
+static int second_try(mbedtls_ssl_context *ssl, mbedtls_gcm_context *g, const unsigned char *r, size_t n,
+                      size_t plen, const unsigned char *nonce, const unsigned char *aad, unsigned char *out)
+{
+    const unsigned char *c = r + REC_HDR + EXPLICIT_IV;
+    unsigned char a2[13];
+    int d, i;
+    aa_tls_rx_note(ssl, r, n);
+    if (!mbedtls_gcm_auth_decrypt(g, plen, nonce, 12, aad, 13, c + plen, TAG, c, out)) {
+        aa_tls_rx_last.retried = 1;
+        aa_tls_rx_recovered++;
+        return 0;
+    }
+    aa_tls_rx_last.retried = 0;
+    for (d = -4; d <= 4; d++) {
+        int carry = d;
+        if (!d) continue;
+        memcpy(a2, aad, 13);
+        for (i = 7; i >= 0 && carry; i--) {
+            int v = a2[i] + carry;
+            a2[i] = (unsigned char)v;
+            carry = v < 0 ? -1 : v > 255;
+        }
+        if (!mbedtls_gcm_auth_decrypt(g, plen, nonce, 12, a2, 13, c + plen, TAG, c, out)) {
+            aa_tls_rx_last.seq_delta = d;
+            break;
+        }
+    }
+    memset(out, 0, plen);
+    return -1;
+}
+
 int aa_tls_rx_direct(mbedtls_ssl_context *ssl, const unsigned char *in, size_t n,
                      unsigned char *out, size_t cap, size_t *outn, size_t *used)
 {
@@ -65,7 +121,11 @@ int aa_tls_rx_direct(mbedtls_ssl_context *ssl, const unsigned char *in, size_t n
             rc = mbedtls_gcm_auth_decrypt(g, plen, nonce, 12, aad, 13,
                                           r + REC_HDR + EXPLICIT_IV + plen, TAG,
                                           r + REC_HDR + EXPLICIT_IV, out + w);
-        if (rc) { *outn = w; *used = o; return AA_TLS_RX_BAD_MAC; }
+        if (rc && second_try(ssl, g, r, n - o, plen, nonce, aad, out + w)) {
+            aa_tls_rx_last.off = (unsigned)o;
+            *outn = w; *used = o;
+            return AA_TLS_RX_BAD_MAC;
+        }
         for (i = 8; i > 0; i--) if (++ssl->in_ctr[i - 1]) break;
         w += plen;
         o += REC_HDR + len;

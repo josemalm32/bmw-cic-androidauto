@@ -25,13 +25,16 @@
 #include <sched.h>
 #include "aa_core.h"
 #include "aa_usb.h"
+#include "aa_usb_recover.h"
 #include "cic_entropy.h"
 #include "aap_paths.h"
+#include "aap_alog.h"
 
 static char g_status[128] = "not started";
 static char g_result[192] = "";
 static volatile int g_busy = 0;
 static int g_logon = 0;
+static FILE *g_logf;
 
 static double now_s(void)
 {
@@ -43,16 +46,52 @@ static double g_t0;
 static void lg(const char *fmt, ...)
 {
     char line[320];
-    int p, fd;
+    int p, n, fd;
     va_list ap;
     if (!g_logon) return;
     p = snprintf(line, sizeof line, "[%7.2f] ", now_s() - g_t0);
     va_start(ap, fmt);
-    vsnprintf(line + p, sizeof line - p, fmt, ap);
+    vsnprintf(line + p, sizeof line - 1 - p, fmt, ap);
     va_end(ap);
+    line[sizeof line - 2] = 0;
+    n = (int)strlen(line); line[n++] = '\n';
+    if (g_alog.on) { alog_line(line, (unsigned)n); return; }   /* the HDD is never waited for in a session */
     fd = open(AAP_LOGDIR "/cicaa.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) return;
-    write(fd, line, strlen(line)); write(fd, "\n", 1); close(fd);
+    write(fd, line, n); close(fd);
+}
+static void log_open(void)
+{
+    if (!g_logon) return;
+    mkdir(AAP_LOGDIR, 0755);
+    g_logf = fopen(AAP_LOGDIR "/cicaa.log", "a");
+    if (g_logf && alog_open(g_logf) != 0) { fclose(g_logf); g_logf = 0; }
+}
+static void log_close(void)
+{
+    if (!g_logf) return;
+    alog_close(); fclose(g_logf); g_logf = 0;
+}
+/* Session thread, from its main loop: every 5 s, only with logs on, its own CPU time (USB read, TLS, rings) and
+ * io-usb's. start = 1 at the beginning of a session. HmiMain's other threads are never asked. */
+void cicaa_perf(int start)
+{
+    static double last;
+    static unsigned long long self0, usb0;
+    unsigned long long self, usb;
+    struct timespec ts;
+    double now;
+    if (!g_logon) return;
+    now = now_s();
+    if (!start && now - last < 5.0) return;
+    self = clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0 ? ts.tv_sec * 1000000000ULL + ts.tv_nsec : 0;
+    usb = aa_iousb_cpu(start);
+    if (!start) {
+        double ns = (now - last) * 1e9;
+        lg("PERF session thread %.1f%% | io-usb %.1f%%", self > self0 ? (double)(self - self0) * 100.0 / ns : 0.0,
+           usb > usb0 && usb0 ? (double)(usb - usb0) * 100.0 / ns : 0.0);
+    }
+    last = now; self0 = self; usb0 = usb;
 }
 static void st(const char *s) { snprintf(g_status, sizeof g_status, "%s", s); lg("STATUS %s", s); }
 
@@ -137,7 +176,7 @@ static void *worker(void *arg)
         if (fd >= 0) { write(fd, version, sizeof(version) - 1); close(fd); }
     }
     g_logon = access(AAP_LOGS_ON, F_OK) == 0;
-    if (g_logon) mkdir(AAP_LOGDIR, 0755);
+    log_open();
     lg("=== libcicaa " AAP_VERSION " ===");
     session_prio();
     crt = slurp(AAP_DIR "/hu.crt", &cn);
@@ -146,6 +185,7 @@ static void *worker(void *arg)
         free(crt); free(key);
         snprintf(g_result, sizeof g_result, "hu.crt/hu.key missing (put AAHU.CRT/AAHU.KEY on the USB stick and reinstall)");
         st("AA certificate missing");
+        log_close();
         g_busy = 0;
         return 0;
     }
@@ -192,6 +232,7 @@ static void *worker(void *arg)
     }
     free(crt); free(key);
     lg("RESULT %s", g_result);
+    log_close();
     g_busy = 0;
     return 0;
 }

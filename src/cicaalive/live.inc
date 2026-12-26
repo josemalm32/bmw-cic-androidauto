@@ -299,6 +299,7 @@ static ring_hdr *ring_open(void)
 }
 
 /* PERF line (every STAT, ~5 s): host CPU busy (100 - idle thread of procnto, pid 1 tid 1),
+ * procnto without its idle thread (path lookups, interrupts and kernel work of its threads),
  * our own CPU (cicaalive), DSP load from its debug lines (last/max in the window).
  * Reads only pid 1 and ourselves: never HmiMain (its watchdog resets the CIC). Off: perf.off */
 static int perf_ns(const char *path, int tid, uint64_t *ns)
@@ -317,19 +318,21 @@ static int perf_ns(const char *path, int tid, uint64_t *ns)
 }
 static void perf_log(void)
 {
-    static int off = -1; static uint64_t t0, idle0, self0; static int have;
-    uint64_t t = now_us(), idle, self; int ok;
+    static int off = -1; static uint64_t t0, idle0, self0, kern0; static int have;
+    uint64_t t = now_us(), idle, self, kern; int ok;
     if (off < 0) off = access(AAP_DIR "/perf.off", F_OK) == 0;
     if (off) return;
-    ok = !perf_ns("/proc/1/as", 1, &idle) && !perf_ns("/proc/self/as", 0, &self);
+    ok = !perf_ns("/proc/1/as", 1, &idle) && !perf_ns("/proc/self/as", 0, &self) && !perf_ns("/proc/1/as", 0, &kern);
+    if (ok && kern >= idle) kern -= idle;      /* the process total counts the idle thread too */
     if (ok && have && t > t0) {
         uint64_t dt = (t - t0) * 1000u;   /* ns */
         unsigned busy = idle - idle0 >= dt ? 0 : (unsigned)(100u - (idle - idle0) * 100u / dt);
         unsigned ours = (unsigned)((self - self0) * 1000u / dt);   /* per mille */
-        lg("PERF host cpu %u%% | cicaalive %u.%u%% | dsp %d%% (max %d%%, %lu lines)",
-           busy, ours / 10u, ours % 10u, g_dsp_load, g_dsp_load_max, g_dsp_load_n);
+        unsigned kpm = kern < kern0 ? 0 : (unsigned)((kern - kern0) * 1000u / dt);
+        lg("PERF host cpu %u%% | procnto %u.%u%% | cicaalive %u.%u%% | dsp %d%% (max %d%%, %lu lines)",
+           busy, kpm / 10u, kpm % 10u, ours / 10u, ours % 10u, g_dsp_load, g_dsp_load_max, g_dsp_load_n);
     } else if (!ok && !have) lg("PERF host cpu not readable (errno %d)", errno);
-    if (ok) { t0 = t; idle0 = idle; self0 = self; have = 1; }
+    if (ok) { t0 = t; idle0 = idle; self0 = self; kern0 = kern; have = 1; }
     g_dsp_load_max = g_dsp_load; g_dsp_load_n = 0;
 }
 
@@ -359,7 +362,7 @@ static int live_once(ring_hdr *r, uint32_t vlead)
 {
     pts_limit limit = {0};
     uint32_t cfg_gen = 0, last_cfg_n = 0; uint8_t last_cfg[RING_CFGMAX]; int have_hdr = 0, waiting_idr = 1, rc = 0, prefilled = 0, dbg_low = 0, fc_skip = 0, vid_only = 0, cpr_prefix = 0;
-    uint64_t alead = 300000u, last_idr_req = 0, last_stat = 0; unsigned long frames = 0, bytes = 0, skipped = 0;
+    uint64_t alead = 300000u, last_idr_req = 0, last_stat = 0, last_ppid = 0; unsigned long frames = 0, bytes = 0, skipped = 0;
     unsigned char *rbuf = (unsigned char *)(r + 1);
     pid_t parent = getppid();
     d.h = d.dbg = d.cmd = d.strm = 0; d.have_mem = 0;
@@ -376,8 +379,11 @@ static int live_once(ring_hdr *r, uint32_t vlead)
     pkt_reset();
     while (!stop_requested() && !d.fatal) {
         uint32_t rp, wp; ring_rec h; uint64_t now;
-        if (getppid() != parent) { lg("parent gone -> exit"); break; }
         rp = r->rpos; wp = r->wpos; now = now_us();
+        if (now - last_ppid >= 100000u) {             /* asks procnto: not at every 2 ms turn */
+            last_ppid = now;
+            if (getppid() != parent) { lg("parent gone -> exit"); break; }
+        }
         /* 1.0.1: debug level 10 is only needed to see the clock start (~11 msgs/s cost
            DSP cycles). 1 s after the clock runs, drop it to 1 (events/errors still arrive
            as 0xe7 messages). Each new session re-opens the DSP at level 10.

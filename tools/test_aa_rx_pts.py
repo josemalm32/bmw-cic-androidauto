@@ -43,6 +43,17 @@ static void mbedtls_strerror(int r, char *s, size_t n) { *s=0; }
 enum { AA_TLS_RX_FALLBACK = 1, AA_TLS_RX_OVERFLOW = -1, AA_TLS_RX_BAD_MAC = -2 };
 static int aa_tls_rx_direct(int *ssl, const unsigned char *in, size_t n, unsigned char *out,
                             size_t cap, size_t *outn, size_t *used) { *outn=*used=0; return AA_TLS_RX_FALLBACK; }
+typedef struct {
+    unsigned off, len, avail;      /* record offset in the input, TLS length, input bytes from it */
+    unsigned char hdr[5], iv[8];   /* as received; the phone's explicit nonce is normally its record counter */
+    unsigned char seq[8];          /* the counter expected here */
+    int retried;                   /* 1: the same bytes passed at the second attempt, 0: failed again, -1: not tried */
+    int seq_delta;                 /* passes with the expected counter + this (record lost or repeated), 0: no */
+    unsigned zero_run, zero_at;    /* longest run of 00 in the record: encrypted data has none above 3 or 4 */
+} aa_tls_rx_bad;
+static unsigned aa_tls_rx_recovered;
+static void aa_tls_rx_note(int *ssl, const unsigned char *in, size_t n) {}
+static aa_tls_rx_bad aa_tls_rx_last;
 static unsigned char ring[600000]; static int ring_on;
 static unsigned char *av_native_reserve(size_t cap) { return ring_on && cap <= 500000 ? ring + 64 : NULL; }
 static void av_native_release(void) {}

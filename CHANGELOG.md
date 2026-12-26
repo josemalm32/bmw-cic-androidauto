@@ -21,6 +21,8 @@
 
 ### Fixes
 
+- **Music gone for a second after each navigation prompt** (AA Audio): its connection was removed and built again
+  every time. It stays now when the CIC's connection table shows that it still plays (issues 31, 194).
 - **No picture, then 800x480, when the decoder was not loaded into the DSP**: starting `dspload` is tried again and
   its error goes to `plugin.log`; the display waits for it, and 720p is allowed again once it is loaded. The search
   for `io-usb` no longer runs at the same moment.

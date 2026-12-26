@@ -1119,7 +1119,8 @@ static bool asn_cic() {
     return k == 2;
 }
 static int voice_conn() { return asn_cic() ? 0 : SPEECH_CONN_VOICE; }   /* 0 = none */
-static void dsess_after_speech(int had);
+static int g_dsess_refreshed = 0;   /* 1: our music connection was rebuilt and nothing touched it since */
+static void dsess_after_speech();
 static int speech_conn(int want) {
     return want == 2 ? voice_conn() : want ? SPEECH_CONN_MIC : 0;
 }
@@ -1183,7 +1184,8 @@ static void speech_released(int ok) {
     if (had == SPEECH_CONN_MIC && g_aa_mic_conn) g_aa_mic_conn(0);
     g_sp.st = SP_IDLE; g_sp.conn = 0; g_speech_have = 0;
     alog_val("speech: released conn", had); alog_val("speech: release ok", ok);
-    if (!speech_target()) dsess_after_speech(ok ? had : 0);   /* the voice connection may have suspended ours */
+    if (had == SPEECH_CONN_MIC) g_dsess_refreshed = 0;   /* question and answer: rebuilt after the answer */
+    if (!speech_target()) dsess_after_speech();   /* the voice connection may have suspended ours */
 }
 static void speech_refused(long now) {
     g_sp.st = SP_IDLE; ++g_sp.tries; g_sp.retry_at = now + SPEECH_RETRY_MS;
@@ -1311,7 +1313,9 @@ static volatile int g_renew_seen; static volatile long g_renew_at;
 static void audio_table_changed(void*, void*) {
     if (pthread_self() != g_iba_tid || !g_dsess_conn) return;
     unsigned state = 0;
-    if (!g_renew_seen && audio_listed(g_dsess_conn, &state) == 1 && state && audio_listed(AUDIO_CONN_MUTE) == 1) {
+    int listed = audio_listed(g_dsess_conn, &state);
+    if (g_media_status != MEDIA_PENDING && (listed != 1 || state)) g_dsess_refreshed = 0;   /* taken or muted */
+    if (!g_renew_seen && listed == 1 && state && audio_listed(AUDIO_CONN_MUTE) == 1) {
         g_renew_seen = 1; alog("dsp audio: the CIC was about to sleep, our connection will be renewed");
     }
     if (g_renew_seen) g_renew_at = mono_ms();
@@ -1323,8 +1327,6 @@ static void audio_table_changed(void*, void*) {
 static bool media_confirmed() {
     return g_media_status == MEDIA_ACK || g_media_status == MEDIA_LISTED;
 }
-/* Our connection was removed and built once since it was new: the first build alone can be silent (dsess_apply). */
-static int g_route_fresh = 0;
 
 #define DRA_STALL_FLAG "/dev/shmem/aadra_stall"     /* aadsp ring: DSP stopped pulling, rebuild conn */
 /* For the whole AA session, not only while the picture is shown: MENU (or any other car
@@ -1362,22 +1364,20 @@ static void dsess_rebuild(const char* why) {
     int rc = ((Connection)iba_a(0x08b9d460UL))(iba_cm(0x760), g_dsess_h, (unsigned short)g_dsess_conn);
     alog(why); alog_val("dsp audio: rebuild remove rc", rc);
     rc = media_request(g_dsess_conn);
-    g_route_fresh = rc != 0;
+    g_dsess_refreshed = 1;
     alog_val("dsp audio: rebuild build rc", rc); alog_val("dsp audio: handle", g_dsess_h);
 }
-/* After a prompt (0x58) the rebuild was the only thing that stopped the music: 0.4-1.6 s without 0x80 in the car logs,
- * while the DSP went on taking buffers. 0x58 plays beside AUX-in and the CIC only turns the music down: 0x80 stays in
- * the connection table with state 0 (1 = muted by another connection) before, during and after it. So 0x80 is left
- * alone when the table says that it plays. In every other case it is rebuilt as before: 0x9A (stops after 0x58),
- * microphone, 0x58 not released, not refreshed or not confirmed yet, CIC waking up, muted, gone, table not readable. */
-static bool media_kept(int had) {
-    unsigned state = 1;
-    return had == SPEECH_CONN_VOICE && g_dsess_conn == 0x80 && g_route_fresh && media_confirmed() && !g_renew_seen &&
-           audio_listed(0x80, &state) == 1 && !state && audio_listed(AUDIO_CONN_MUTE) == 0;
-}
-static void dsess_after_speech(int had) {
-    if (media_kept(had)) alog("dsp audio: 0x80 still plays after speech, not rebuilt");
-    else dsess_rebuild("dsp audio: after speech");
+/* 0x80 plays on under a prompt (0x58): remove + build after it only cut the music for about a second (issues 31, 194).
+ * Still done for 0x9A, and once when 0x80 may be silent: new, taken or muted by another source, after the microphone. */
+static void dsess_after_speech() {
+    unsigned state = 0;
+    int listed = audio_listed(g_dsess_conn, &state);
+    if (g_dsess_conn == 0x80 && g_dsess_refreshed && listed == 1 && !state) {
+        alog("dsp audio: 0x80 still plays after speech, not rebuilt");
+        return;
+    }
+    alog_val("dsp audio: after speech, listed", listed); alog_val("dsp audio: after speech, state", state);
+    dsess_rebuild("dsp audio: after speech");
 }
 /* HMI thread: retain ownership until a later tick reaps the child. */
 static int g_dspaux_timed_out;
@@ -1435,7 +1435,6 @@ static void dsess_apply() {
     if (g_dsess_reclaim) {
         g_dsess_reclaim = 0;
         if (dsess_want() && g_dsess_conn && g_iba_cm) {
-            if (audio_listed(g_dsess_conn) != 1) g_route_fresh = 0;   /* taken by another source: this build is a new one */
             int rc = media_request(g_dsess_conn);
             alog("dsp audio: AA shown again -> build conn again (no remove)"); alog_val("dsp audio: reclaim build rc", rc);
         }
@@ -1465,7 +1464,7 @@ static void dsess_apply() {
         }
         if (g_dsess_pid && !g_dsess_conn && mono_ms() - g_dsess_ms >= 1500) {   /* 3) connection */
             const bool early_music = file_exists(DRA_SIGNAL_FLAG);
-            g_route_fresh = 0;
+            g_dsess_refreshed = 0;
             int rc = media_request(dsess_conn_id());
             /* Car 2026-12-16: the first build alone left the music silent until the first
                remove + build after a navigation prompt. Always refresh once, with or

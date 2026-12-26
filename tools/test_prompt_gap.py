@@ -61,7 +61,7 @@ static void alog_val(const char*, int) {}
 struct Row { unsigned id, state; };
 struct Job { unsigned long due; bool remove; unsigned id; unsigned short h; };
 static std::vector<Row> conns; static std::vector<Job> jobs;
-static unsigned char table[160], rows[64]; static bool readable = true, answers = true, keeps58;
+static unsigned char table[160], rows[64]; static bool readable = true, tells = true;
 static int removed80, built80, voice_open;
 static void* iba_cm(int) { return table; }
 static unsigned iba_handle() { static unsigned h = 100; return ++h; }
@@ -82,10 +82,14 @@ static unsigned long iba_a(unsigned a) { return (unsigned long)(a == 0x08b9d460U
 static int phone_voice;
 static int phone_want() { return phone_voice; }
 static void voice_gate(int on) { voice_open = on; }
+/* Writes the table and tells the plugin when it changed, as the CIC does. */
 static void sync() {
+    static std::vector<Row> old; bool same = old.size() == conns.size();
+    for (size_t i = 0; same && i < old.size(); ++i) same = old[i].id == conns[i].id && old[i].state == conns[i].state;
     table[116] = (unsigned char)conns.size();
     for (size_t i = 0; i < conns.size(); ++i) { *(unsigned short*)(rows + 8 * i) = (unsigned short)conns[i].id; *(unsigned*)(rows + 8 * i + 4) = conns[i].state; }
     *(unsigned*)(table + 100) = readable;
+    if (!same) { old = conns; if (tells) audio_table_changed(0, 0); }
 }
 static unsigned long silent, voiced;
 /* 10 ms steps; the plugin's worker looks every 100 ms, as aux_thread. */
@@ -96,11 +100,10 @@ static void run(unsigned ms) {
             Job j = jobs[i];
             if (now < j.due) { ++i; continue; }
             jobs.erase(jobs.begin() + i);
-            if (j.remove) { if ((j.id == 0x58 && !keeps58) || j.id == 0x2E) drop(j.id); }
+            if (j.remove) { if (j.id == 0x58 || j.id == 0x2E) drop(j.id); }
             else if (!row(j.id)) conns.push_back(Row{j.id, 0});
-            sync();
-            if (!answers && (j.id == 0x80 || j.id == 0x9A)) continue;
-            if (j.remove) speech_result(1, j.h, !(j.id == 0x58 && keeps58));
+            sync();                                     /* the CIC reports the table before it answers */
+            if (j.remove) speech_result(1, j.h, 1);
             else if (!speech_result(0, j.h, 1)) media_result(j.h, 1);
         }
         sync();
@@ -134,48 +137,53 @@ int main() {
         assert(!gap && !removed80 && !built80);
     }
 
-    /* microphone alone: rebuilt as before */
+    /* prompts close together: the next one within the hold, during the release, after it */
+    silent = voiced = removed80 = 0;
+    for (int pause = 200; pause <= 700; pause += 150) { phone_voice = 2; run(2000); phone_voice = 0; run(pause); }
+    run(3000); assert(!silent && !removed80 && voiced >= 6500 && !row(0x58));
+
+    /* From here on 0x80 may be silent although it is listed: rebuilt once as before, then left alone again. */
+#define REBUILT_ONCE() do { prompt(); assert(removed80 == 1 && row(0x80) && !row(0x80)->state); assert(!prompt() && !removed80); } while (0)
+
+    /* the Assistant: nothing between question and answer, rebuilt after the answer; then the microphone alone */
+    removed80 = 0; phone_voice = 1; run(2500); phone_voice = 2; run(3000); assert(!removed80 && voice_open);
+    phone_voice = 0; run(3000); assert(removed80 == 1 && row(0x80)); assert(!prompt() && !removed80);
     removed80 = 0; phone_voice = 1; run(2000); phone_voice = 0; run(3000); assert(removed80 == 1 && row(0x80));
-    assert(!prompt());
+    assert(!prompt() && !removed80);
 
-    /* the table does not say that 0x80 plays: rebuilt as before, music back afterwards */
-    row(0x80)->state = 1; prompt(); assert(removed80 == 1 && row(0x80) && !row(0x80)->state); assert(!prompt());
-    conns.push_back(Row{0x12, 0}); prompt(); assert(removed80 == 1); drop(0x12); assert(!prompt());
-    drop(0x80); prompt(); assert(removed80 == 1 && row(0x80)); assert(!prompt());
-    readable = false; prompt(); assert(removed80 == 1 && row(0x80)); readable = true; assert(!prompt());
+    /* another source muted it and gave it back; took it and gave it back; took it until AA was shown again */
+    row(0x80)->state = 1; run(1000); row(0x80)->state = 0; run(1000); REBUILT_ONCE();
+    drop(0x80); run(1000); conns.push_back(Row{0x80, 0}); run(1000); REBUILT_ONCE();
+    drop(0x80); run(1000); g_dsess_reclaim = 1; run(2000); assert(row(0x80)); REBUILT_ONCE();
+    row(0x80)->state = 1; g_dsess_reclaim = 1; run(200); row(0x80)->state = 0; run(2000); REBUILT_ONCE();
+    /* AA shown again while 0x80 was ours all the time */
+    g_dsess_reclaim = 1; run(2000); assert(!prompt() && !removed80);
 
-    /* the CIC does not let 0x58 go: the music may stay turned down, rebuilt as before */
-    removed80 = 0; keeps58 = true; phone_voice = 2; run(3000); phone_voice = 0; run(3000); assert(removed80 == 1 && row(0x80));
-    keeps58 = false; drop(0x58); assert(!prompt());
+    /* still muted when the prompt ends, or the table cannot be read; also when the plugin was not told of a change */
+    for (int i = 0; i < 2; ++i) {
+        tells = !i; run(9000);
+        removed80 = 0; phone_voice = 2; run(3000); row(0x80)->state = 1; phone_voice = 0; run(3000);
+        assert(removed80 == 1 && !row(0x80)->state); assert(!prompt() && !removed80);
+        readable = false; prompt(); assert(removed80 == 1); readable = true; assert(!prompt() && !removed80);
+    }
+    tells = true;
 
-    /* the CIC was about to sleep: its renewal is still due */
-    g_renew_seen = 1; g_renew_at = now + 100000; prompt(); assert(removed80 == 1); g_renew_seen = 0; assert(!prompt());
+    /* the CIC was about to sleep and AA stayed hidden for longer than the renewal waits */
+    g_live_disp = 0; row(0x80)->state = 1; conns.push_back(Row{0x12, 0}); run(1000); assert(g_renew_seen);
+    row(0x80)->state = 0; drop(0x12); run(70000); g_live_disp = 1; run(500); REBUILT_ONCE();
 
     /* the writer reports a stall: rebuilt at once, flag gone */
-    removed80 = 0; stall = true; run(2000); assert(removed80 == 1 && !stall && row(0x80)); run(2000); assert(!prompt());
+    removed80 = 0; stall = true; run(2000); assert(removed80 == 1 && !stall && row(0x80)); run(2000);
+    assert(!prompt() && !removed80);
 
-    /* another source took the speakers and AA took them back: a new connection, refreshed by the next prompt once */
-    drop(0x80); g_dsess_reclaim = 1; run(2000); assert(row(0x80));
-    prompt(); assert(removed80 == 1); assert(!prompt());
-    /* AA shown again while 0x80 is still ours */
-    g_dsess_reclaim = 1; run(2000); assert(!prompt());
+    /* unplugged in the middle of a prompt; the next session misses its startup refresh (picture not shown in time) */
+    phone_voice = 2; run(1500); assert(voice_open);
+    polling = 0; run(1000); assert(!voice_open && !row(0x58)); phone_voice = 0;
+    end_session(); start(false); assert(row(0x80)); REBUILT_ONCE();
 
-    /* 0x80 asked for and not confirmed yet */
-    answers = false; g_dsess_reclaim = 1; run(500); prompt(); assert(removed80 == 1 && row(0x80));
-    answers = true; run(9000); assert(!prompt());
-
-    /* no startup refresh (picture not shown in time): the first prompt still does it, the second has nothing to do */
-    end_session(); start(false); assert(row(0x80));
-    prompt(); assert(removed80 == 1); assert(!prompt());
-
-    /* the CIC does not answer: nothing is confirmed for 8 s, then the table counts */
-    end_session(); answers = false; start(); run(9000);
-    assert(media_confirmed() && row(0x80));
-    answers = true; assert(!prompt());
-
-    /* fallback 0x9A + decoder 1 does stop after 0x58: always rebuilt */
+    /* the fallback 0x9A + decoder 1 does stop after 0x58: always rebuilt */
     end_session(); aux_fails = 1; start(); assert(g_dsess_path == 2 && row(0x9A));
-    prompt(); assert(removed80 == 1); conns.push_back(Row{0x80, 0}); prompt(); assert(removed80 == 1 && row(0x9A));
+    for (int i = 0; i < 2; ++i) { prompt(); assert(removed80 == 1 && row(0x9A)); }
 }
 """
 with tempfile.TemporaryDirectory() as tmp:
@@ -183,4 +191,4 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["g++", "-std=c++11", "-w", "-x", "c++", "-", "-o", str(exe)],
                    input=code.replace("unsigned long", "uintptr_t").replace("%lu", "%zu"), text=True, check=True)
     subprocess.run([str(exe)], check=True)
-print("PASS no gap after a prompt on 0x80; rebuilt as before when muted, gone, unreadable, stalled, waking, new, 0x9A or microphone")
+print("PASS no gap after a prompt on 0x80; rebuilt once when it may be silent, always on 0x9A")

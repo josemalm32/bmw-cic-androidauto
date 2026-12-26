@@ -34,7 +34,7 @@ code = r"""
 #include <cstdint>
 static unsigned char table[160], rows[16];
 static unsigned long now;
-static int g_iba_tid=1, g_iba_cm=1, g_dsess_conn, rc=1;
+static int g_iba_tid=1, g_iba_cm=1, g_dsess_conn, g_dsess_refreshed, rc=1;
 static unsigned short g_dsess_h;
 static unsigned long mono_ms(){return now;}
 static int pthread_self(){return 1;}

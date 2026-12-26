@@ -256,7 +256,7 @@ def build_translations(b):
     source = (SRC / 'plugin/aap_i18n.h').read_text(encoding='utf8')
     rows = [json.loads('[' + line.strip()[8:-2] + ']')
             for line in source.splitlines() if line.strip().startswith('AAP_ROW(')]
-    if not rows or any(len(row) != 8 or any(not s or '\0' in s for s in row) for row in rows):
+    if not rows or any(len(row) != 9 or any(not s or '\0' in s for s in row) for row in rows):
         raise ValueError('Invalid translation row')
     data = b''.join(s.encode('utf8') + b'\0' for row in rows for s in row)
     checksum = 2166136261

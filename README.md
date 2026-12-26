@@ -19,7 +19,7 @@ the steering-wheel buttons.
 | **Reverse / PDC** | AA steps aside for the camera and PDC view and comes back by itself. |
 | **GPS** | The CIC's dead-reckoning position is sent to the phone (tunnels, parking garages). |
 | **Autoconnect** | Optional: AA starts by itself when the phone is plugged in. |
-| **Language** | The plugin page follows the CIC language (EN, ES, DE, FR, IT, NL, PT, PL). |
+| **Language** | The plugin page follows the CIC language (EN, ES, DE, FR, IT, NL, PT, PL, RU). |
 | **Recovery** | Broken sessions reconnect by themselves; USB and DSP hangs are recovered without a CIC restart. |
 
 Phone calls go through the car's Bluetooth (HFP), as usual.

@@ -283,6 +283,21 @@ dump() {   # dump SRC NAME PCT LABEL: copy to the stick once, keep an existing c
 # contract (cpr.inc). The only DSP decoder (src/c64avc).
 CPLD="$PAY/cpldsp"; CV=/tmp/aap_cpldspload; DSPP=
 if [ -f "$CPLD/dspload" ] && cp "$CPLD/dspload" "$CV" && chmod 755 "$CV" && "$V" verify "$CV" "$CPLD/dspload"; then
+ # Below the DSP restarts, with a running or starting Android Auto on it: with the stick on a USB hub beside the
+ # connection to the phone AA hung after the logs had been read (car 2026-12-26). So not at all when this decoder,
+ # this patcher and this list of images were installed to the end before and nothing else changes now.
+ DSPSAME=
+ if [ "$CHANGED" = 0 ] && [ -f "$DIR/dvd_dm642_aa.bin" ] && "$V" verify "$DIR/dsp_patcher.ok" "$CPLD/dspload" &&
+    "$V" verify "$DIR/dsp_hd.ok" "$CPLD/hd.on"; then
+  for D in 2363004 2356132 2362340 2362232 2026684; do
+   SB="$CPLD/h264blob_$D.bin"; [ "$D" = 2356132 ] && SB="$CPLD/h264blob.bin"
+   if [ -f "$SB" ] && "$V" verify "$DIR/h264blob.bin" "$SB"; then DSPSAME=1; DSPSIZE=$D; break; fi
+  done
+ fi
+ if [ -n "$DSPSAME" ]; then
+  echo "DSP_SAME $DSPSIZE (left running)"; DSPP=cpr; HDREADY=0; [ -f "$DIR/hd.on" ] && HDREADY=1
+ else
+ rm -f "$DIR/dsp_patcher.ok" "$DIR/dsp_hd.ok"
  # The stock path may be linked (RAM) to the image in use (ours or an older one): their dspload
  # only knows the stock image and its own blob record, so unlink first (car run 10: it saw our
  # aargb image, "unknown DSP image size 2896756", and picked the C13 blob).
@@ -326,6 +341,7 @@ if [ -f "$CPLD/dspload" ] && cp "$CPLD/dspload" "$CV" && chmod 755 "$CV" && "$V"
   # two days). Stop with an error on the splash; nothing of the DSP side changes.
   else echo "CPR_DSP_PATCH_FAILED rc=$RC: STOPPED (no fallback to libavc)"; prog "ERR CPR DSP PATCH FAILED RC $RC"; flush; exit 87; fi
  else echo "CPR_BLOB_BAD: STOPPED (no fallback to libavc)"; prog "ERR CPR BLOB REFUSED"; flush; exit 87; fi
+ fi
 else echo "CPR_DSP_MISSING: no cpldsp/ on the stick: STOPPED"; prog "ERR NO DSP DECODER ON THE STICK"; flush; exit 87; fi
 if [ -z "$DSPP" ]; then
  echo DSP_PATCH_FAILED_UNKNOWN_DSP_IMAGE
@@ -333,7 +349,7 @@ if [ -z "$DSPP" ]; then
  dump /mnt/EFS_RO/DSP/DM642/dvd_dm642.bin dvd_dm642.bin 46 "COPYING DSP IMAGE"
  flush; exit 83
 fi
-inst /tmp/aap_dsp.bin "$DIR/dvd_dm642_aa.bin" 644 || { flush; exit 83; }
+[ -n "$DSPSAME" ] || inst /tmp/aap_dsp.bin "$DIR/dvd_dm642_aa.bin" 644 || { flush; exit 83; }
 rm -f /tmp/aap_dsp.bin
 if [ "$HDREADY" = 1 ]; then
  if [ ! -f "$DIR/hd.on" ]; then
@@ -497,6 +513,10 @@ fi
 flush
 rm -f "$PREV/pending" || exit 88
 TX=0
+# The DSP part is installed to the end (DSP_SAME above).
+if [ -z "$DSPSAME" ]; then
+ cp "$CPLD/dspload" "$DIR/dsp_patcher.ok" && cp "$CPLD/hd.on" "$DIR/dsp_hd.ok" || rm -f "$DIR/dsp_patcher.ok" "$DIR/dsp_hd.ok"
+fi
 flush
 backups 0 || echo WARNING_BACKUP_CLEANUP
 rmdir "$PREV" 2>/dev/null

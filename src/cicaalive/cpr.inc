@@ -36,9 +36,27 @@ static const uint8_t cpr_uuid[16] = { 'b','m','w','-','c','i','c','-','r','g','b
 
 static int cpr_mailbox(void)
 {
-    off64_t off = 0; size_t contig = 0; void *p;
+    off64_t off = 0; size_t contig = 0; void *p = MAP_FAILED; int fd;
     if (cpr.mbx) return 0;
-    p = mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_NOCACHE, MAP_PHYS | MAP_ANON | MAP_SHARED, NOFD, 0);
+    /* The DSP's clock task (c64avc/shim/clkpub.c) writes 64 bytes in here every 20 ms and looks only every 16th time
+       whether it still may, so it writes on for up to 320 ms after this process has ended. Anonymous memory is given
+       to somebody else by then: the CIC's own CicHighEceUsaSecond died of the DSP's words and the CIC restarted. A
+       named object is never removed, so the page never belongs to anybody else, and the next run gets the same one. */
+    fd = shm_open("/aap_mbx", O_RDWR | O_CREAT, 0600);
+    if (fd >= 0) {
+        if (ftruncate(fd, 4096) == 0) p = mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_NOCACHE, MAP_SHARED, fd, 0);
+        close(fd);
+        if (p != MAP_FAILED) {
+            *(volatile uint32_t *)p = 0;                    /* the page exists from here on */
+            if (mem_offset64(p, NOFD, 4096, &off, &contig) != 0 || contig < 4096 || off < 0x1000 || off + 0x1000 > 0x60000000) {
+                munmap(p, 4096); p = MAP_FAILED; off = 0; contig = 0;
+            }
+        }
+    }
+    if (p == MAP_FAILED) {
+        lg("CPR mailbox: no named page (errno %d), anonymous memory", errno);
+        p = mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_NOCACHE, MAP_PHYS | MAP_ANON | MAP_SHARED, NOFD, 0);
+    }
     if (p == MAP_FAILED) { lg("CPR mailbox mmap errno %d", errno); return -1; }
     if (mem_offset64(p, NOFD, 4096, &off, &contig) != 0 || contig < 4096 || off < 0x1000 || off + 0x1000 > 0x60000000) {
         lg("CPR mailbox phys 0x%llx contig %u: not usable (errno %d)", (unsigned long long)off, (unsigned)contig, errno);

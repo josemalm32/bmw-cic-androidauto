@@ -72,7 +72,7 @@ typedef int (*cmd_cb)(void *ch, unsigned size, const unsigned char *data, void *
 typedef int (*buf_cb)(void *ch, unsigned x, void *user);
 typedef struct { int fd; unsigned char *ptr; int id; } dsp_mem;
 int dspipc_create(const char *path, void **h);
-int dspipc_destroy(void **h);
+int dspipc_destroy(void *h);
 int dspipc_alloc(void *h, unsigned size, dsp_mem *m);
 int dspipc_free(void *h, dsp_mem *m);
 int dspipc_opencommandchannel_prio(void *h, int chan, cmd_cb cb, void *user, void **ch, int prio);
@@ -178,7 +178,7 @@ static void dsp_close(void)
     if (g_strm) { lg("drain rc=%d", dspipc_drain(g_strm)); lg("close stream rc=%d", dspipc_closechannel(g_strm)); }
     if (g_cmd) lg("close command rc=%d", dspipc_closechannel(g_cmd));
     while (g_nmem) { --g_nmem; lg("free rc=%d", dspipc_free(g_h, &g_mem[g_nmem])); }
-    if (g_h) lg("destroy rc=%d", dspipc_destroy(&g_h));
+    if (g_h) lg("destroy rc=%d", dspipc_destroy(g_h));
     g_cmd = g_strm = g_h = 0;
 }
 

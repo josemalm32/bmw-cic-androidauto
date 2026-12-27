@@ -700,7 +700,7 @@ static void cam_arm() {
     unsigned long* mvt = *(unsigned long**)g_iba_mgr;
     unsigned long* dvt = draw ? *(unsigned long**)draw : 0;
     int ok = appvt && (unsigned long)appvt + 8 == b->app_vptr && *(unsigned long*)b->appmgr == b->app_vptr &&
-             mvt && mvt[18] == b->commit && *(const unsigned long*)b->commit == b->commit_sig0 &&
+             mvt && mvt[lm_slot(18)] == b->commit && *(const unsigned long*)b->commit == b->commit_sig0 &&
              *(const unsigned long*)(b->commit + 4) == b->commit_sig1 &&
              dvt && dvt[11] == b->draw_begin && dvt[9] == b->draw_end;
     alog_val("camera guard armed (CarPlay port's checks)", ok);
@@ -1052,11 +1052,12 @@ static int voice_conn() {
     if (f < 0) return SPEECH_CONN_VOICE;              /* not known yet: ask again next time */
     int n = read(f, b, sizeof b - 1); close(f);
     if (n <= 0) return SPEECH_CONN_VOICE;
-    c = SPEECH_CONN_VOICE;
+    int v = SPEECH_CONN_VOICE;
     for (int i = 0; i + 2 < n; ++i)
-        if (b[i] == 'A' && b[i + 1] == 's' && b[i + 2] == 'n') { c = SPEECH_CONN_VOICE_ASN; break; }
-    alog_val("speech: voice connection for this CIC", c);
-    return c;
+        if (b[i] == 'A' && b[i + 1] == 's' && b[i + 2] == 'n') { v = SPEECH_CONN_VOICE_ASN; break; }
+    c = v;
+    alog_val("speech: voice connection for this CIC", v);
+    return v;
 }
 static void dsess_rebuild(const char* why);
 static int speech_conn(int want) {
@@ -1357,7 +1358,7 @@ static void dsess_apply() {
             alog("dsp audio: AA shown again -> build conn again (no remove)"); alog_val("dsp audio: reclaim build rc", rc);
         }
     }
-    if (g_dsess_old > 0) { int st = 0; if (waitpid(g_dsess_old, &st, WNOHANG) != 0) g_dsess_old = 0; }
+    if (g_dsess_old > 0) { int st = 0, r = waitpid(g_dsess_old, &st, WNOHANG); if (r == g_dsess_old || (r < 0 && errno == ECHILD)) g_dsess_old = 0; }
     if (g_dsess_pid > 0) { int st = 0; if (waitpid(g_dsess_pid, &st, WNOHANG) == g_dsess_pid) { alog_val("dsp audio: writer exited", st); g_dsess_pid = 0; } }
     if (dsess_want()) {
         if (g_dsess_conn && file_exists(DRA_STALL_FLAG)) dsess_rebuild("dsp audio: writer reports stall");

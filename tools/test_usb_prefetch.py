@@ -10,6 +10,7 @@ code = r"""
 typedef unsigned _uint32;
 static unsigned char g_bin[16384];
 static unsigned g_last_in, posts, fail;
+static volatile int g_dead;
 #include <pthread.h>
 #include <time.h>
 struct usbd_urb;
@@ -52,6 +53,11 @@ int main(void) {
     assert(t_recv(0,data,16384,3)==16384 && data[0]==3 && !g_in_pending);
     assert(!input_wake);
     assert(t_recv(0,data,16384,5)==16384 && posts==5 && g_in_pending && data[16383]==4);
+    assert(g_win.clk == CLOCK_MONOTONIC && g_wout.clk == CLOCK_MONOTONIC);
+    g_dead=1;
+    assert(t_recv(0,data,16384,5)==-1 && posts==5);
+    g_in_pending=0;
+    assert(post_in()==-1 && posts==5);
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

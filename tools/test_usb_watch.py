@@ -25,14 +25,18 @@ typedef struct {int n;void *i,*r,*e;} usbd_funcs_t;
 typedef struct {unsigned v,d,c,s,p;} usbd_device_ident_t;
 typedef struct {int vusb,vusbd;usbd_device_ident_t *ident;usbd_funcs_t *funcs;int connect_wait;} usbd_connect_parm_t;
 static usbd_device_instance_t g_inst[MAXDEV];
-static int g_ninst,g_dead,g_gen,opens,closes;
+static int g_ninst,g_dead,g_gen,opens,closes,fail_connect;
 static void *LG;
 static unsigned time_ms;
 static unsigned mono_ms(void){return time_ms;}
 static pthread_mutex_t g_mx=PTHREAD_MUTEX_INITIALIZER;
 static void *g_conn;
 static void ins(void){} static void rem(void){}
-static int usbd_connect(usbd_connect_parm_t *cp,void **h){assert(cp->connect_wait==5 && !*h);++opens;*h=&opens;return 0;}
+static int usbd_connect(usbd_connect_parm_t *cp,void **h){
+    assert(cp->connect_wait==5 && !*h);
+    if(fail_connect)return -1;
+    ++opens;*h=&opens;return 0;
+}
 static void usbd_disconnect(void *h){assert(h==&opens);++closes;}
 #define open(p,f) (-1)
 #define close(fd) 0
@@ -42,8 +46,13 @@ typedef struct {int tid,priority;unsigned long long sutime;} procfs_status;
 """ + usb[usb.index("static int find_inst"):usb.index('#include "aa_watch.inc"')] + \
     watch[watch.index("int cicaa_idle_ms"):] + r"""
 int main(void){
-    assert(cicaa_watch(1)==-2 && opens==1);              /* first 2 s: initial reports */
-    time_ms=2100;assert(!cicaa_watch(1));
+    fail_connect=1;
+    assert(cicaa_watch(1)==-1 && !g_conn);
+    cicaa_watch(0);assert(!closes);
+    fail_connect=0;time_ms=3000;
+    assert(cicaa_watch(1)==-2 && opens==1);
+    time_ms=4999;assert(cicaa_watch(1)==-2);             /* 2 s from the successful retry */
+    time_ms=5000;assert(!cicaa_watch(1));
     g_ninst=1;g_inst[0].ident.dclass=8;assert(!cicaa_watch(1));          /* USB stick */
     g_inst[0].ident.dclass=6;g_inst[0].ident.vendor=APPLE_VID;assert(!cicaa_watch(1));
     g_inst[0].ident.vendor=0x04e8;

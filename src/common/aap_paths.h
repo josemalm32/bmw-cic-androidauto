@@ -67,6 +67,7 @@ enum { AAP_NIGHT_CAR = 0, AAP_NIGHT_PHONE = 1, AAP_NIGHT_DAY = 2, AAP_NIGHT_NIGH
 #define AAP_HMI_PROFILE AAP_DIR "/hmi_profile.txt"  /* written by the plugin: HmiMain profile name or UNKNOWN */
 #define AAP_DRIVER_TXT AAP_DIR "/driver.txt"        /* "left" (default) or "right": driver seat */
 #define AAP_GPS_TXT   AAP_DIR "/gps.txt"            /* "off": do not send the CIC position to the phone */
+#define AAP_NAVSTATUS_TXT AAP_DIR "/navstatus.txt"  /* "on": announce the AA Navigation Status service, next turn in the logs */
 /* Written by the Day/Night page: "car", "phone", "day" or "night". No file: "car" (issues 197, 205). */
 #define AAP_DAYNIGHT_TXT AAP_DIR "/daynight.txt"
 #endif

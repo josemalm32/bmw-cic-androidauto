@@ -606,6 +606,16 @@ static int gps_off(void)
     while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
     return (p[0] == 'o' || p[0] == 'O') && (p[1] == 'f' || p[1] == 'F');
 }
+/* navstatus.txt: "on" = announce the Navigation Status service (channel 8). Read at each connection. */
+#define CH_NAV 8
+static int g_nav_on;
+static int nav_wanted(void)
+{
+    char b[16]; const char *p = b;
+    if (!read_small(AAP_NAVSTATUS_TXT, b, sizeof b)) return 0;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    return (p[0] == 'o' || p[0] == 'O') && (p[1] == 'n' || p[1] == 'N');
+}
 /* driver.txt: "right" for right-hand drive; anything else (or no file) = left. */
 static int driver_right(void)
 {
@@ -717,6 +727,15 @@ static int send_sd_response(aa_t *a)
     /* v57b: no touchscreen_config -> AA uses rotary (non-touch) UI. */
     pb_u(&ch, 1, CH_INPUT); pb_msg(&ch, 4, &sub); pb_msg(&sd, 1, &ch);
     audio_discovery(&sd);
+    /* channel 8: ServiceDescriptor field 8 {1 minimum_interval_ms, 2 type (2 = ENUM), 3 image_options} */
+    g_nav_on = nav_wanted();
+    if (g_nav_on) {
+        memset(&ch, 0, sizeof ch); memset(&sub, 0, sizeof sub); memset(&cfg, 0, sizeof cfg);
+        pb_u(&cfg, 1, 256); pb_u(&cfg, 2, 256); pb_u(&cfg, 3, 16);
+        pb_u(&sub, 1, 500); pb_u(&sub, 2, 2); pb_msg(&sub, 3, &cfg);
+        pb_u(&ch, 1, CH_NAV); pb_msg(&ch, 8, &sub); pb_msg(&sd, 1, &ch);
+        a->lg("AA navigation status service announced (channel %d)", CH_NAV);
+    }
     pb_str(&sd, 2, "CIC");            /* head_unit_name */
     pb_str(&sd, 3, "BMW CIC");        /* car_model */
     pb_str(&sd, 4, "2010");           /* car_year */
@@ -1009,6 +1028,48 @@ static void input_drain(aa_t *a)
         }
     }
 }
+/* AA Navigation Status, phone -> HU: status 0x8003 {1 status: 0 unavailable, 1 active, 2 inactive,
+ * 3 rerouting}, next turn 0x8004 {1 road, 2 side: 1 left, 2 right, 3 none, 3 event, 5 exit number, 6 angle},
+ * distance 0x8005 {1 meters, 2 seconds, 3 display distance x 1000, 4 display unit}. Field numbers from the
+ * aasdk protos, not checked against a real phone yet: so far they are only logged, nothing goes to the car. */
+static int nav_road(const unsigned char *b, size_t n, char *out, size_t size)
+{
+    size_t o = 0, i; unsigned long k, x;
+    out[0] = 0;
+    while (o < n) {
+        if (audio_var(b, n, &o, &k)) return -1;
+        if ((k & 7) == 0) { if (audio_var(b, n, &o, &x)) return -1; continue; }
+        if ((k & 7) == 2) { if (audio_var(b, n, &o, &x)) return -1; }
+        else if ((k & 7) == 1) x = 8;
+        else if ((k & 7) == 5) x = 4;
+        else return -1;
+        if (x > n - o) return -1;
+        if (k == ((1 << 3) | 2)) {
+            for (i = 0; i < x && i < size - 1; ++i) out[i] = b[o + i] < 0x20 ? ' ' : (char)b[o + i];
+            out[i] = 0;
+        }
+        o += (size_t)x;
+    }
+    return 0;
+}
+static void nav_dispatch(aa_t *a, int id, const unsigned char *b, size_t n)
+{
+    unsigned long v[7]; unsigned f; int has; char road[64];
+    if (id < 0x8003 || id > 0x8005) { hexline(a, "AA nav body", b, n); return; }
+    memset(v, 0, sizeof v);
+    for (f = id == 0x8004 ? 2 : 1; f < 7; ++f) {
+        if (id == 0x8004 && f == 4) continue;      /* turn image: bytes */
+        if (audio_uint(b, n, f, &v[f], &has)) { hexline(a, "AA nav malformed", b, n); return; }
+    }
+    if (id == 0x8003) a->lg("AA nav status=%lu", v[1]);
+    else if (id == 0x8005)
+        a->lg("AA nav distance=%lu m (%lu s) display=%lu.%03lu unit=%lu", v[1], v[2], v[3] / 1000, v[3] % 1000, v[4]);
+    else if (nav_road(b, n, road, sizeof road)) hexline(a, "AA nav malformed", b, n);
+    else {
+        a->lg("AA nav turn event=%lu side=%lu exit=%lu road=%s", v[3], v[2], v[5], road);
+        hexline(a, "AA nav turn body", b, n);
+    }
+}
 static int dispatch(aa_t *a, int *stage, char *summary, size_t sn)
 {
     int ch = a->msg_ch, id;
@@ -1077,6 +1138,7 @@ static int dispatch(aa_t *a, int *stage, char *summary, size_t sn)
     }
     if (ch >= 4 && ch <= 6) return audio_dispatch(a,ch,id,b,n);
     if (ch == 7) return microphone_dispatch(a,id,b,n);
+    if (ch == CH_NAV && g_nav_on) { nav_dispatch(a, id, b, n); return 0; }
     if (ch == CH_SENSOR && id == SENSOR_START_REQ) {
         pb_u(&r, 1, 0);
         send_msg(a, CH_SENSOR, 0, SENSOR_START_RESP, r.b, r.n);

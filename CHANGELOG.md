@@ -5,6 +5,8 @@
 ### New features
 
 - **HmiMain B1107-501-1123O (Build 38) and B1107-501-1123G (Build 21, by 9gga, issue 206) profiles.**
+- **`navstatus.txt`** (`on`, default off): Android Auto's next turn, distance and street in the logs, to check the
+  messages on real phones before anything is shown in the car.
 - **`dra300_packs.txt` on the stick** is installed like the other settings (AA Audio latency).
 - **Day/Night page** in the plugin's menu: `Auto (car)`, `Auto (phone)`, `Day` or `Night` for Android
   Auto's theme. `Auto (car)` follows the sun at the car's position. This is now the default; the choice is sent

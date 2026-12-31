@@ -324,6 +324,7 @@ static void key_dispatch(int focus, const unsigned* values, unsigned valid) {
        page events are held back while the view is on screen and 2 s after it, so the AA
        display is neither closed under the camera nor left closed after it (issues 47, 31). */
     if (g_cam_view || (g_cam_gone_ms && (unsigned long)(mono_ms() - g_cam_gone_ms) < 2000UL)) { alog("camera guard: page event held back"); return; }
+    if (g_opt_page == 3) return; /* 0947B OPTION already queued the plugin page */
     /* MENU / leaving our page while AA is shown -> back to the car UI (AA keeps running).
        Applied 1.5 s later by cam_tick(), unless the camera view shows up meanwhile. */
     if (g_live_disp) {
@@ -827,7 +828,18 @@ static void tui_keys_release(const char* why);
 /* Car 2026-12-22 (C1A): the CIC's main menu (application 15) was in front before the PDC view too, so MENU during the
  * view looked like its end: AA's page opened again, the view came back 0.2-0.8 s later, seven times over. MENU during
  * the view, or the main menu after a view that came right back over AA, is the user's: AA stays hidden. */
+static bool call_view_supported() {
+    return g_iba_profile && g_iba_profile->xlat == kXlat0947B;
+}
+static void call_audio_reclaim();
 static int g_cam_app = -1, g_cam_off = 0;
+static void aa_page_open(bmw::PluginApp* app);
+static int keep_call_picture;
+static bool picture_available() {
+    return g_cam_b && g_cam_b->appmgr == 0x08dc6f08UL && g_app && g_l1_shown &&
+        g_live_disp && !g_parked && !g_park_drop && g_aa_polling && !g_cam_view &&
+        !g_opt_page && !g_main_pending && !g_user_off && g_aa_proj && g_aa_proj();
+}
 static int g_cam_menu = 0, g_cam_bounced = 0;
 static long g_cam_reopen_ms = 0;
 /* Telephone (application 3, seen in the log of issue 239, E60 with the CIC's own Bluetooth calls): the call takes the
@@ -838,7 +850,71 @@ static long g_cam_reopen_ms = 0;
 enum { CIC_APP_TELEPHONE = 3, CIC_APP_AFTER_CALL = 6 };
 static int g_call_took_aa = 0, g_call_back = 0;
 static long g_call_resume_ms = 0;
+/* Telephone is an application, not an HFP call-state event. Opt in only.
+ * Wait for a stable takeover, request Multimedia once, then require confirmation. */
+static int app_front(int app);
+static int call_view_phase;
+/* A second 6->3 transition can accompany hang-up. No HFP state is inferred.
+   Arm only after confirmed Multimedia and a subsequent visible AA tick.
+   Spend on the next Telephone edge, even if the request fails. */
+static int followup_window, followup_request;
+static long call_view_start, call_view_attempt;
 static void call_tick(int app, long now) {
+    const bool eligible = call_view_supported() && g_focus_left && !g_live_user && g_aa_polling && g_park_want &&
+        !g_user_off && !g_opt_page && !g_main_pending && !g_cam_view &&
+        !(g_cam_gone_ms && (unsigned long)(now - g_cam_gone_ms) < 2000UL);
+    const bool cooling = call_view_attempt && (unsigned long)(now-call_view_attempt)<30000UL;
+    if (!cooling || !g_aa_polling || g_user_off || g_opt_page || g_main_pending ||
+        g_cam_view || g_park_drop || (app!=CIC_APP_AFTER_CALL && app!=CIC_APP_TELEPHONE))
+        followup_window=0;
+    if (followup_window==1 && app==CIC_APP_AFTER_CALL && g_live_user && g_live_disp &&
+        !g_parked && !g_park_want && !g_focus_left) followup_window=2;
+    const bool second = followup_window==2 && app==CIC_APP_TELEPHONE &&
+        g_cam_app==CIC_APP_AFTER_CALL;
+    if (app==CIC_APP_TELEPHONE) followup_window=0;
+    /* Observations only. Application 3 is not evidence of an ordinary call. */
+    if (g_logs && call_view_supported() && app == CIC_APP_TELEPHONE && g_cam_app != app) {
+        alog_val("0947B before Telephone", g_cam_app);
+        alog_val("0947B focus loss age ms", g_focus_left ? (int)(now-g_focus_left_ms) : -1);
+        alog_val("0947B display eligible", eligible);
+        alog_val("0947B AA during calls", file_exists(AAP_CALLVIEW_ON) ? 1 : 0);
+        alog_val("0947B cooldown active", call_view_attempt && (unsigned long)(now-call_view_attempt)<30000UL);
+    }
+    if (g_logs && call_view_supported() && g_cam_app == CIC_APP_TELEPHONE && app != g_cam_app)
+        alog_val("0947B after Telephone", app);
+    if (call_view_phase == 2 && app == CIC_APP_TELEPHONE &&
+        (unsigned long)(now-call_view_attempt)>=1500UL) {
+        alog("0947B Multimedia not confirmed within 1500ms");
+        call_view_phase=0; /* confirmation window expired, normal post-call path remains */
+    }
+    if (!eligible || (app != CIC_APP_TELEPHONE && app != CIC_APP_AFTER_CALL))
+        call_view_phase = 0;
+    if (keep_call_picture && (call_view_phase != 2 || !picture_available() ||
+        (app!=CIC_APP_AFTER_CALL && (unsigned long)(now-call_view_attempt)>=600UL))) {
+        keep_call_picture=0;
+        alog("0947B release picture hold");
+    }
+    if (call_view_phase && app == CIC_APP_AFTER_CALL) {
+        const bool kept = keep_call_picture != 0;
+        keep_call_picture=0;
+        int confirmed = call_view_phase == 2 && (unsigned long)(now - call_view_attempt) < 1500UL;
+        call_view_phase = 0;
+        if (confirmed && (kept || (g_parked && !g_live_disp && !g_park_drop && g_aa_proj && g_aa_proj()))) {
+            followup_window = followup_request ? 0 : 1;
+            if (followup_request) alog("0947B second return confirmed");
+            g_call_took_aa = g_call_back = 0; g_call_resume_ms = now;
+            g_focus_left = 0; g_live_user = 1;
+            /* park_tick runs later in this same HMI job. No wait for the polling thread. */
+            g_park_want = 0;
+            if (kept) {
+                g_live_disp_ms=now;
+                aa_page_open(g_app);
+                call_audio_reclaim();
+                alog("0947B Multimedia confirmed, AA picture kept");
+            } else alog("0947B Multimedia confirmed -> resume AA this tick");
+            return;
+        }
+    }
     if (app < 0) return;
     if (!g_focus_left || g_live_user || !g_aa_polling) { g_call_took_aa = 0; g_call_back = 0; return; }
     if (app == CIC_APP_TELEPHONE) {
@@ -846,6 +922,34 @@ static void call_tick(int app, long now) {
         if (!g_call_took_aa && (unsigned long)(now - g_focus_left_ms) < 10000UL &&
             !(g_call_resume_ms && (unsigned long)(g_focus_left_ms - g_call_resume_ms) < 5000UL)) {
             g_call_took_aa = 1; alog("telephone in front: AA back after it");
+            if (eligible && g_cam_app == CIC_APP_AFTER_CALL &&
+                (unsigned long)(now - g_focus_left_ms) < 1500UL &&
+                (!cooling || second) &&
+                file_exists(AAP_CALLVIEW_ON)) {
+                followup_request = second;
+                if (second) alog("0947B second Telephone edge within cooldown");
+                call_view_phase = 1; call_view_start = now;
+                alog("0947B telephone takeover");
+                /* Post one request before park_tick hands the picture back. Never
+                   suppress BMW events. Re-check on every HMI tick, including PDC. */
+                if (picture_available()) {
+                    call_view_attempt=now;
+                    int rc=app_front(CIC_APP_AFTER_CALL);
+                    call_view_phase=rc==0 ? 2 : 0;
+                    keep_call_picture=rc==0;
+                    alog_val("0947B live Multimedia request rc",rc);
+                }
+            }
+        }
+        if (call_view_phase == 1) {
+            unsigned long elapsed = (unsigned long)(now - call_view_start);
+            if (elapsed > 2500UL) { call_view_phase = 0; alog("0947B timed out waiting for AA to hide"); }
+            else if (elapsed >= 300UL && g_parked && !g_live_disp && !g_park_drop && g_aa_proj && g_aa_proj()) {
+                call_view_attempt = now;
+                int rc = app_front(CIC_APP_AFTER_CALL);
+                call_view_phase = rc == 0 ? 2 : 0;
+                alog_val("0947B request Multimedia rc", rc);
+            }
         }
         return;
     }
@@ -867,6 +971,7 @@ static void cam_tick() {
     int view = (app >= 11 && app <= 13) || aal1_state() == 3;   /* PDC / camera app, or L1 blocked by cid 28 */
     if (view != last_v) { last_v = view; alog_val("camera guard: view on screen", view); alog_val("  active application", app); }
     if (view) {
+        call_view_phase = 0; followup_window=0; keep_call_picture=0;
         g_cam_off = 0;
         if (!g_cam_view) {
             g_cam_view = 1; g_cam_gone_ms = 0; g_cam_menu = 0;
@@ -881,7 +986,7 @@ static void cam_tick() {
         } else aal1_handback("camera");  /* also if our list came up while the view was not known yet */
         return;
     }
-    if (!g_cam_view) { g_cam_app = app; call_tick(app, now); return; }
+    if (!g_cam_view) { call_tick(app, now); g_cam_app = app; return; }
     if (g_cam_took_aa && g_cam_app >= 0 && app >= 0 && app != g_cam_app) {
         g_cam_took_aa = 0;
         alog_val("camera guard: another application after the view -> AA stays hidden, app", app);
@@ -928,7 +1033,27 @@ static void aa_page_open(bmw::PluginApp* app) {
  * DSP session and the decoder keep running, so coming back is immediate (no IBA start, no new DSP session, no IDR). */
 /* g_park_want: defined above (key_dispatch hides AA at once) */
 /* (g_parked, g_park_drop: above cam_tick) */
+static void opt_page_open(bmw::PluginApp* app) {
+    const int mode = g_opt_page;
+    g_opt_page = 0; g_main_ms = mono_ms();
+    if (mode == 3) {
+        g_focus_left = 0;
+        if (g_cam_view) { alog("0947B OPTION cancelled: camera"); return; }
+        alog_val("0947B OPTION multimedia rc", app_front(6 /* CIC_APP_MULTIMEDIA */));
+    }
+    alog("plugin page (AA hidden)");
+    app->triggerEvent(EVENT_MAIN);
+}
+static bool delay_call_park() {
+    if (!keep_call_picture) return false;
+    if (call_view_phase==2 && g_focus_left && !g_live_user && g_park_want &&
+        picture_available() && aal1_state()!=3 &&
+        (unsigned long)(mono_ms()-call_view_attempt)<600UL) return true;
+    keep_call_picture=0;
+    return false;
+}
 static void park_tick(bmw::PluginApp* app) {
+    if (delay_call_park()) return;
     if (g_park_drop) { g_park_drop = 0; g_parked = 0; g_park_want = 0; unlink(AAP_PARK_FLAG); return; }
     if (g_main_pending) {
         if (g_live_disp) g_main_pending = 0;                       /* AA shown again meanwhile */
@@ -937,7 +1062,7 @@ static void park_tick(bmw::PluginApp* app) {
         }
     }
     if (g_opt_page && g_parked && !g_live_disp) {        /* already hidden when OPTION came */
-        g_opt_page = 0; g_main_ms = mono_ms(); alog("plugin page (AA hidden)"); app->triggerEvent(EVENT_MAIN);
+        opt_page_open(app);
     }
     if (g_park_want == g_parked || !g_iba_mgr) return;
     if (g_park_want) {
@@ -945,7 +1070,7 @@ static void park_tick(bmw::PluginApp* app) {
         int fd = open(AAP_PARK_FLAG, O_WRONLY | O_CREAT | O_TRUNC, 0666); if (fd >= 0) close(fd);
         menu_restore();
         g_parked = 1; g_live_disp = 0; alog("fast switch: AA hidden, decoder keeps running");
-        if (g_opt_page) { g_opt_page = 0; g_main_ms = mono_ms(); alog("KEY option: plugin page"); app->triggerEvent(EVENT_MAIN); }
+        if (g_opt_page) opt_page_open(app);
     } else {
         unlink(AAP_PARK_FLAG);
         menu_hide_for_video();
@@ -1451,6 +1576,7 @@ static void dspaux_start(const char* mode) {
     alog(mode[0] == 'd' ? "dsp audio: aux dec2" : "dsp audio: aux aux1"); alog_val("dsp audio: aux pid", g_dspaux_pid);
 }
 static volatile int g_dsess_reclaim = 0;   /* aux_thread: AA picture back -> take the speakers again */
+static void call_audio_reclaim() { if (g_dra_mode && g_aa_polling) g_dsess_reclaim=1; }
 static void dsess_apply() {
     media_verify();
     if (g_renew_seen) {
@@ -2222,6 +2348,7 @@ static void status_line(bmw::PluginApp* app) {
     ui(app, MODEL_BTN_FIRST + 3, "AA Audio");
     ui(app, MODEL_BTN_FIRST + 4, "Logging");
     ui(app, MODEL_BTN_FIRST + 5, "Autoconnect");
+    ui(app, MODEL_CALLVIEW_TEXT, "AA during calls");
     static const char* const kNight[4] = {"Auto (car)", "Auto (phone)", "Day", "Night"};
     for (int i = 0; i < 4; ++i) ui(app, MODEL_NIGHT_TEXT + 1 + i, kNight[i]);
     int night = night_mode();
@@ -2236,6 +2363,9 @@ static void status_line(bmw::PluginApp* app) {
         for (int i = 0; i < 4; ++i) app->updateModel(MODEL_NIGHT_ON + i, i == night);
         bmw::Parcel visible(g_aa_polling != 0);
         app->setProperty(BTN_DISCONNECT, 3, visible);
+        bmw::Parcel show_calls(call_view_supported());
+        app->setProperty(BTN_CALLVIEW, 3, show_calls);
+        if (call_view_supported()) app->updateModel(MODEL_CALLVIEW_ON, file_exists(AAP_CALLVIEW_ON) != 0);
     }
     ui(app, MODEL_STATUS, g_status_key);
 }
@@ -2283,6 +2413,16 @@ static bool onNight(void* obj, const bmw::Parcel& p, int mode) {
     return true;
 }
 /* Autoconnect on/off (autoconnect.on, default off). */
+static bool onCallView(void* obj) {
+    if (!call_view_supported()) return false;
+    if (file_exists(AAP_CALLVIEW_ON)) unlink(AAP_CALLVIEW_ON);
+    else {
+        int fd = open(AAP_CALLVIEW_ON, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) close(fd);
+    }
+    status_line(static_cast<bmw::PluginApp*>(obj));
+    return true;
+}
 static bool onAuto(void* obj, const bmw::Parcel&) {
     ++g_auto_reset; g_aux_job_connect = 0; auto_clear_marks();
     if (file_exists(AAP_AUTO_ON)) { unlink(AAP_AUTO_ON); g_recover_n = 0; }
@@ -2578,12 +2718,13 @@ static void ptt_install(void* self) {
 
 /* ---- TerminalUI hardkeys, as the CarPlay port's (cpl_hmi.cpp + tui_key_scan.h, with its author's agreement):
  *      MENU -> AA Home, OPTION -> plugin page (AA hidden), NAV -> AA Maps, CD/MEDIA -> AA media, TEL -> AA phone ----
- * Resolved at run time with no per-build address table: _ZTV23CTerminalUIInputHandler word 5 is
+ * Standard path (0947B has a separate gauge, see below): _ZTV23CTerminalUIInputHandler word 5 is
  * CTerminalUIInputHandler::handleKeyCode(this, key, pressed, long, steps), checked by its code shape;
  * CHmiApplicationManager::getInstance() is found in CHmiMainMenuL6::controllerEvent. If the handler check fails
  * nothing is hooked; without the application manager MENU and OPTION stay stock (never stranded without a CIC
  * Home). Only while AA is on screen and no camera view: otherwise every key goes to HmiMain. RADIO stays stock. */
 #include "tui_key_scan.h"
+static int g_tk_gauge0947b = 0;
 static const char kTuiKeyVtable[] = "_ZTV23CTerminalUIInputHandler";
 static const char kMainMenuCtrlEv[] = "_ZN14CHmiMainMenuL615controllerEventEPK9CHmiEvent";
 static const char kAppMgrVtable[] = "_ZTV22CHmiApplicationManager";
@@ -2603,7 +2744,9 @@ static int aa_key(int code, int down) {
     if (!g_aa_input || !g_aa_busy || !g_aa_busy()) return -1;
     return g_aa_input(CICAA_IN_KEY, code, down);
 }
+static unsigned long option51_down_ms;
 static void tui_keys_release(const char* why) {
+    option51_down_ms = 0;
     if (g_home_held) { g_home_held = 0; aa_key(AA_KEY_HOME, 0); alog(why); }
     if (g_ui_key_held & 1u) aa_key(AA_KEY_NAVIGATION, 0);
     if (g_ui_key_held & 2u) aa_key(AA_KEY_MEDIA, 0);
@@ -2631,6 +2774,28 @@ static int hk_key_hook(void* self, unsigned key, int pressed, int is_long, int* 
             return 1;
         }
     } else if (k == CIC_KEY_OPTION) {
+        /* 0947B: BMW may move focus 8-12 ms after DOWN, before UP reaches us.
+           Queue the page once. Only the HMI tick changes the displayed app. */
+        if (g_tk_gauge0947b && option51_down_ms) {
+            /* The page can now change before UP. Never swallow a new stock press. */
+            bool tail = !g_cam_view && (!pressed || is_long || (active && g_opt_page == 3)) &&
+                (unsigned long)mono_ms() - option51_down_ms < 1500UL;
+            if (!tail || !pressed) option51_down_ms = 0;
+            if (tail) { alog("0947B OPTION tail consumed"); return 1; }
+        }
+        if (g_tk_gauge0947b && active) {
+            if (pressed && !g_opt_page) {
+                tui_keys_release("KEY option");
+                option51_down_ms = (unsigned long)mono_ms();
+                g_live_user = 0; g_focus_left = 0;
+                g_opt_page = 3; g_park_want = 1;
+                /* Post only. Never restore L1 or switch apps inside the key callback.
+                   The existing worker still handles a rejected/deferred job. */
+                int queued = iba_queue(TASK_DISPLAY);
+                alog_val("0947B OPTION immediate queue", queued);
+            }
+            return 1;
+        }
         /* OPTION: back to the plugin's own page (user 2026-12-16), not the CIC main menu: the picture is only hidden
            (fast switch, as when the user leaves AA), the session, decoder and audio go on, and the page's button
            shows AA again at once. From that page MENU / OPTION are HmiMain's as usual. */
@@ -2663,14 +2828,37 @@ static int hk_key_hook(void* self, unsigned key, int pressed, int is_long, int* 
     }
     return ((HkKeyFn)g_tk_orig)(self, key, pressed, is_long, steps);
 }
+/* B1003-500-0947B Build 51 exports the L6 gauge instead of the usual
+ * TerminalUI handler. It has a different component layout and key range.
+ * Match only the observed table and word 5, then check the method bytes
+ * (32-bit FNV-1a). Unknown builds keep the factory controls. */
+static const unsigned long kGauge0947bTable = 0x08d551f8UL;
+static const unsigned long kGauge0947bHandler = 0x08b79ca0UL;
+static bool gauge0947b_matches(unsigned long table, unsigned long handler, const unsigned char* code) {
+    if (table != kGauge0947bTable || handler != kGauge0947bHandler || !code) return false;
+    unsigned int hash = 2166136261U;
+    for (unsigned i = 0; i < 0x23c; ++i) hash = (hash ^ code[i]) * 16777619U;
+    return hash == 0x11351ea5U;
+}
 static void tui_key_install(void* self) {
     if (g_tk_slot) return;
     unsigned long* vt = self ? (unsigned long*)dlsym(self, kTuiKeyVtable) : 0;
-    unsigned long* slot = vt ? vt + 5 : 0;                 /* _ZTV23CTerminalUIInputHandler + 0x14 */
+    const bool gauge = !vt && self;
+    if (gauge) {
+        vt = (unsigned long*)dlsym(self, "_ZTV33CHmiL6TerminalUIGaugeInputHandler");
+        if ((unsigned long)vt != kGauge0947bTable) { alog("tui key hook disabled: no matching gauge"); return; }
+    }
+    unsigned long* slot = vt ? vt + 5 : 0;
     unsigned long h = slot ? *slot : 0;
     if (!tui_code_ptr(h)) { alog("tui key hook disabled: no handler"); return; }
-    int hrc = tui_key_check_handler((const unsigned char*)h, TUI_HANDLER_SCAN_BYTES);
-    if (hrc != TUI_SCAN_OK) { alog_val("tui key hook disabled: handler check rc", hrc); return; }
+    if (gauge) {
+        if (!gauge0947b_matches((unsigned long)vt, h, (const unsigned char*)h)) {
+            alog("tui key hook disabled: 0947B gauge mismatch"); return;
+        }
+    } else {
+        int hrc = tui_key_check_handler((const unsigned char*)h, TUI_HANDLER_SCAN_BYTES);
+        if (hrc != TUI_SCAN_OK) { alog_val("tui key hook disabled: handler check rc", hrc); return; }
+    }
     unsigned long get_inst = 0, appmgr_vptr = 0; int appmgr_ok = 0;
     void* ctrl_ev = dlsym(self, kMainMenuCtrlEv);
     unsigned long* appvt = (unsigned long*)dlsym(self, kAppMgrVtable);
@@ -2691,9 +2879,14 @@ static void tui_key_install(void* self) {
             else alog("tui key hook: MENU/OPTION stay stock (application manager not verified)");
         } else alog_val("tui key hook: MENU/OPTION stay stock, appmgr scan rc", arc);
     } else alog("tui key hook: MENU/OPTION stay stock (no controllerEvent / appmgr vtable)");
+    if (gauge && (!appmgr_ok || *slot != h)) {
+        alog("tui key hook disabled: 0947B manager or gauge unavailable"); return;
+    }
+    g_tk_gauge0947b = gauge;
     g_tk_orig = h; g_tk_get_appmgr = get_inst; g_tk_appmgr_vptr = appmgr_vptr; g_tk_appmgr_ok = appmgr_ok;
     g_tk_slot = slot; *slot = (unsigned long)&hk_key_hook;   /* one aligned store */
-    alog_val("tui key hook installed, menu/option", appmgr_ok);
+    if (gauge) alog("tui key hook installed: 0947B MENU/NAV/MEDIA/TEL, OPTION on press");
+    else alog_val("tui key hook installed, menu/option", appmgr_ok);
 }
 /* HMI thread. setActiveApp(app) of the application manager, checked in tui_key_install. 0 ok, -1 not available. */
 static int app_front(int app) {
@@ -2709,7 +2902,7 @@ static int app_front(int app) {
 static void tui_key_restore() {
     if (g_tk_slot) {
         if (*g_tk_slot == (unsigned long)&hk_key_hook) *g_tk_slot = g_tk_orig;
-        g_tk_slot = 0;
+        g_tk_slot = 0; g_tk_gauge0947b = 0;
     }
     tui_keys_release("session end");
 }
@@ -3125,6 +3318,7 @@ static bool hmi_action(unsigned id, void* app, const bmw::Parcel& p) {
     case ACTION_DISCONNECT: return onDisconnectButton(app, p);
     case ACTION_AUDIO: return onSwitchAudio(app, p);
     case ACTION_LOGS: return onLogs(app, p);
+    case ACTION_CALLVIEW: return onCallView(app);
     case ACTION_AUTO: return onAuto(app, p);
     case ACTION_NIGHT_FIRST: case ACTION_NIGHT_FIRST + 1: case ACTION_NIGHT_FIRST + 2: case ACTION_NIGHT_FIRST + 3:
         return onNight(app, p, (int)id - ACTION_NIGHT_FIRST);

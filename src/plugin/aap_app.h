@@ -57,6 +57,7 @@ typedef char delegate_must_be_two_words[sizeof(Handler) == 8 ? 1 : -1];
 enum {
     ACTION_BACK_MAIN = 3,          /* hmiAction -> page 10 */
     ACTION_CONNECT = 181, ACTION_LOGS = 204, ACTION_DISCONNECT = 187,
+    ACTION_CALLVIEW = 109, BTN_CALLVIEW = 19, MODEL_CALLVIEW_TEXT = 159, MODEL_CALLVIEW_ON = 170,
     ACTION_AUDIO = 189, ACTION_AUTO = 191,
     ACTION_NIGHT_FIRST = 192,      /* Day/Night page: 192..195 = AAP_NIGHT_* (car, phone, day, night), then back to page 10 */
     MODEL_NIGHT_ON = 232,          /* its four bool models, 232..235 */

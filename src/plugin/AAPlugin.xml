@@ -10,6 +10,7 @@
       <raAction id="211" />
       <raAction id="204" />
       <raAction id="191" />
+      <raAction id="109" />
       <combinedAction id="197" sync="TRUE">
         <actions>
           <raAction id="192" />
@@ -40,6 +41,8 @@
       <raBoolModel id="246" value="FALSE" />
       <raBoolModel id="247" value="FALSE" />
       <raBoolModel id="248" value="FALSE" />
+      <raBoolModel id="170" value="FALSE" />
+      <raDataModel id="159" />
       <raBoolModel id="232" value="FALSE" />
       <raBoolModel id="233" value="TRUE" />
       <raBoolModel id="234" value="FALSE" />
@@ -67,6 +70,7 @@
           <radiobutton id="14" action="204" text="Logging" model="247" textModel="244" />
           <radiobutton id="17" action="191" text="Autoconnect" model="248" textModel="245" />
           <button id="18" action="196" text="Day/Night" model="249" />
+          <radiobutton id="19" action="109" text="AA during calls" model="170" textModel="159" />
           <label id="13" text="" model="186" />
         </components>
       </hmiState>

@@ -12,6 +12,7 @@
 #define AAP_LOADER  "/dev/shmem/aap.loader"  /* the flash shim: libaahmi.so loaded, or why not yet (RAM) */
 #define AAP_LOGS_ON   AAP_DIR "/logs.on"            /* exists = logging enabled */
 #define AAP_LOGDIR    AAP_DIR "/logs"               /* log files (only when enabled) */
+#define AAP_CALLVIEW_ON AAP_DIR "/callview.on"     /* opt in on 0947B only */
 #define AAP_AUTO_ON   AAP_DIR "/autoconnect.on"     /* exists = autoconnect (menu button; default off) */
 #define AAP_AAUDIO_ON AAP_DIR "/aaaudio.on"         /* exists = AA audio over USB (music DSP); missing = BT audio */
 #define AAP_LIB       AAP_DIR "/libcicaa.so"

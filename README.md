@@ -119,6 +119,11 @@ What is installed:
 * **AA Audio / BT Audio**: music over USB through the CIC's music DSP, or over Bluetooth.
 * **Autoconnect**: AA starts by itself once the CIC has finished loading and the phone is
   plugged in.
+* **AA during calls** (B1003-500-0947B Build 51 only, experimental, off by default).
+  Keep the AA picture while the CIC opens Telephone. Calls still use BMW Bluetooth.
+  The plugin detects a switch to Telephone, so opening it manually from AA can also
+  return you to AA. Use MENU to leave AA first or turn this option off.
+  On this build MENU, NAV, MEDIA and TEL control AA. OPTION opens the plugin page.
 * **Day/Night**: Android Auto's light or dark theme. **Auto (car)** follows the sun at the
   car's position (default), **Auto (phone)** leaves it to the phone, **Day** and **Night** are
   fixed. The button shows the current choice. Auto (car) uses the car's clock: keep it on

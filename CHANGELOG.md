@@ -38,6 +38,9 @@
   video DSP then. The first run after this update still does, once (found in PR 215).
 - **Phone listed but silent after a USB error**: a phone that no longer answers, not even after its USB reset, now gets
   `io-usb` restarted, once per CIC start (issue 240).
+- **USB hang where `io-usb` does not end**: its controllers are no longer switched on again, as they could then write
+  into memory already given to something else. USB stays off until the CIC restarts; the plugin page says
+  `USB off: restart the CIC`.
 - **Wi-Fi dongle of the wireless projects in the USB port** is no longer taken for a phone (45 s lost, issue 240).
 - **USB port without power**: the plugin page says `USB off: restart the CIC` instead of `Check the phone cable`
   (issue 234).
@@ -100,7 +103,7 @@
   io-usb, then `/sbin`, `/proc/boot`, `/usr/sbin`, `/bin` (a CIC without `/sbin/io-usb` lost USB
   until a restart). io-usb is ended with SIGKILL
   only, its controllers quiet first (SIGTERM made a hung io-usb linger); controllers left by an io-usb
-  that is already gone are reset. An io-usb that cannot be ended gets its controllers' bus mastering back.
+  that is already gone are reset. The controllers of an io-usb that cannot be ended stay off.
 - **USB power in `cicaa.log`**: usbPowerMonitor's status every 10 s (logged when it changes) and
   at every USB error, with the port power and overcurrent bits of the EHCI and both OHCI.
 - **USB errors in `cicaa.log`** show the bytes received, the time since the last data and bus events.

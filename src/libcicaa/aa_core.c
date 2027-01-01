@@ -216,6 +216,14 @@ static unsigned char *vring_take(aa_t *a, size_t max)
 static int vring_evict(aa_t *a, int ch)
 {
     if (!a->vring) return 0;
+    /* The reservation is up to 16 KB larger than owned storage: a message already
+       over RXCAP is dropped like any other oversize one (vskip), not moved. */
+    if (a->frag[ch].n > RXCAP) {
+        a->vskip = a->frag[ch].n;
+        a->vring = NULL;
+        av_native_release();
+        return 0;
+    }
     if (!a->frag[ch].data) {
         if (a->allocated >= 8 || !(a->frag[ch].data = malloc(RXCAP + 1))) return -1;
         a->allocated++;

@@ -97,6 +97,7 @@ print("PASS nonblocking AUX timeout, single child, DSP cancellation, poll join")
 stuck = r"""
 #include <cassert>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <string>
@@ -119,10 +120,11 @@ static volatile int g_recover_n, g_recover_hidden, g_auto_unmark; static volatil
 static void alog(const char*) {}
 static void alog_val(const char*,int) {}
 static int waitpid(int pid,int* st,int) { if(wait_rc<0){errno=ECHILD;return -1;} *st=reaped; return pid; }
-static const char* snap(const char*,char* b,unsigned) { b[0]=0; return b; }
+static const char* snap(const char* s,char* b,unsigned n) { snprintf(b,n,"%s",s); return b; }
 static bool str_eq(const char* a,const char* b) { return !strcmp(a,b); }
 static const char* startup_step(const char*,bool,bool,bool) { return ""; }
-static void show_step(bmw::PluginApp*,const char*) {}
+static std::string page;
+static void show_step(bmw::PluginApp*,const char* k) { page=k; }
 static void status_line(bmw::PluginApp*) {}
 static void keymap_load() {}
 static unsigned long aal1_flips() { return 0; }
@@ -135,7 +137,7 @@ static int live_video_ready() { return video; }
 static void auto_request(int c) { ev+=c==1?'S':c==4?'X':'P'; if(c==1) g_live_disp=1; }
 static int busy_mock() { if(++tick>last) return 0; if(on_tick) on_tick(tick); return 1; }
 static int (*g_aa_busy)()=busy_mock; static int (*g_aa_proj)()=0; static int (*g_aa_lost)()=0;
-static const char* status_mock() { return ""; } static const char* (*g_aa_status)()=status_mock;
+static const char* end_status=""; static const char* status_mock() { return end_status; } static const char* (*g_aa_status)()=status_mock;
 static int dsp_patch_ensure();
 """ + part("static volatile int g_dsp_stale", "static int g_dsp_attempted") + part("static int live_reap()", "/* The HMI menu") + \
 "struct Backend {" + part("    int helper_status()", "};\n/* The AA page must be") + "};" + r"""
@@ -167,6 +169,7 @@ static void hidden(int t) {               /* cicaalive ends while AA is hidden; 
 }
 static void hidden_stuck(int t) { hidden(t); if(t==5) g_dsp_stale=1; if(t==7) g_start_ask=1; }
 static void hidden_away(int t) { if(t!=6 && t!=8) hidden(t); if(t==8) busy=0; if(t==12) { assert(ev=="lS"); g_live_user=1; } }
+static int broke_mock() { return 1; }
 int main() {
     Backend b;
     reaped=3<<8; g_dsp_pid=7; assert(live_reap() && g_dsp_stale && !g_dsp_pid);
@@ -185,6 +188,14 @@ int main() {
     run(12,hidden); assert(ev=="lSSX" && !g_park_lost);
     run(12,hidden_stuck); assert(ev=="lSRSX");
     run(14,hidden_away); assert(ev=="lSSX");
+    /* the session broke: reconnect by itself */
+    g_aa_lost=broke_mock; g_auto_session=0; g_recover_n=0; end_status="Session ended with error"; run(0,0);
+    assert(g_recover_n==2 && page=="Reconnecting phone");
+    g_aa_lost=0; g_recover_n=1; g_auto_session=1;          /* aux_tick's automatic retry */
+    end_status="No phone"; run(0,0); assert(page=="Reconnecting phone");
+    /* io-usb not restarted: no further attempt comes, so the page has to say what helps */
+    end_status="No USB power"; run(0,0); assert(page=="USB off: restart the CIC");
+    g_user_off=1; run(0,0); assert(page=="AA disconnected"); g_user_off=0;
     g_live_user=0;
 }
 """

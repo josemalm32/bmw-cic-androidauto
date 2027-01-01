@@ -32,15 +32,15 @@ static void *g_conn,*g_acc;
 static int g_aa_unclean,g_gen;
 /* the mock phone: accessory now?, START results, when it changes over */
 static int g_ctl_silent,g_reset_tried,g_iousb_restarts,g_dead,silent,ghosts,no_power;
-static int acc,starts,start_fails,resets,attach_rc,opened,slept,loose,bump,flap,vanish;
+static int acc,starts,start_fails,resets,attach_rc,opened,slept,loose,bump,flap,vanish,dead_fails,connects;
 static void lg(const char *f,...){(void)f;} static void st(const char *s){(void)s;}
 static void ins(void){} static void rem(void){} static void take_bus(void){}
 #define aa_usb_power_log(...) ((void)0)
 #define aa_ehci_log(...) (no_power)
 #define aa_iousb_learn() ((void)0)
-static int dead_restart(void){if(!g_dead)return 0;++g_iousb_restarts;g_dead=0;silent=0;return 0;}
+static int dead_restart(void){if(dead_fails)return -1;if(!g_dead)return 0;++g_iousb_restarts;g_dead=0;silent=0;return 0;}
 static int ghost(usbd_device_instance_t *i){(void)i;if(g_iousb_restarts)return 0;++ghosts;g_dead=1;return 1;}
-static int usbd_connect(usbd_connect_parm_t *c,void **h){(void)c;*h=&acc;return 0;}
+static int usbd_connect(usbd_connect_parm_t *c,void **h){(void)c;++connects;*h=&acc;return 0;}
 static int usbd_hcd_info(void *c,usbd_hcd_info_t *h){(void)c;(void)h;return 1;}
 static int usbd_attach(void *c,usbd_device_instance_t *i,int n,void **d){(void)c;(void)i;(void)n;if(!attach_rc)*d=&acc;return attach_rc;}
 static unsigned sleep(unsigned s){slept+=s;return 0;}
@@ -79,6 +79,8 @@ int main(void){
     assert(aa_usb_open(lg,st,30,&t)==0 && ghosts==1 && g_iousb_restarts==1); silent=0; g_reset_tried=0;
     acc=2; no_power=1; g_conn=0; assert(aa_usb_open(lg,st,3,&t)==AA_USB_NO_POWER);
     no_power=0; g_conn=0; assert(aa_usb_open(lg,st,3,&t)==-2);
+    /* io-usb could not be restarted: only a CIC restart helps, and the page has to say so */
+    dead_fails=1; g_conn=&acc; connects=0; assert(aa_usb_open(lg,st,3,&t)==AA_USB_NO_POWER && !connects);
     return 0;
 }
 """

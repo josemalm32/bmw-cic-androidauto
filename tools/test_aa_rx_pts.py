@@ -65,7 +65,8 @@ static void aa_tls_rx_note(int *ssl, const unsigned char *in, size_t n) {}
 static aa_tls_rx_bad aa_tls_rx_last;
 static unsigned char ring[600000]; static int ring_on;
 static unsigned char *av_native_reserve(size_t cap) { return ring_on && cap <= 500000 ? ring + 64 : NULL; }
-static void av_native_release(void) {}
+static int released;
+static void av_native_release(void) { ++released; }
 """ + section(core, "#define VRING_LEAD", "static int verify_any") + r"""
 static struct { volatile uint32_t *mbx; uint32_t session; } cpr;
 static unsigned long g_pts_clamped;
@@ -159,6 +160,54 @@ int main(void) {
     /* A video single on its own goes to the ring too. */
     frame(3,11,7,'Z');
     assert(read_msg(&a,0)==1 && a.msg==ring+54 && a.msgn==7 && a.msg[6]=='Z' && !a.vring);
+    /* The ring reservation holds up to 16 KB more than owned storage: past RXCAP the message is dropped, not moved.
+       i&1: owned storage is there already. i&2: a single arrives (path A), otherwise it outgrows the ring (path B). */
+    for(i=0;i<4;i++) {
+        int j, rel;
+        size_t n=8*32768+16000;
+        if(i&1) { if(!a.frag[3].data) { a.frag[3].data=malloc(RXCAP+1); a.allocated++; } }
+        else if(a.frag[3].data) { free(a.frag[3].data); a.frag[3].data=NULL; a.allocated--; }
+        for(j=0;j<9;j++) {
+            frame(3,j?8:9,j<8?32768:16000,'o');
+            if(!j) { a.rx[a.rxr+5]=4; a.rx[a.rxr+6]=0; }     /* total RXCAP */
+            assert(read_msg(&a,0)==0 && a.vring==ring+54);
+        }
+        assert(a.frag[3].n==n && n>RXCAP);
+        rel=released;
+        if(i&2) {
+            frame(3,11,5,'V');
+            assert(read_msg(&a,0)==1 && a.msg==a.single && a.msgn==5 && !memcmp(a.msg,"VVVVV",5));
+        } else {
+            frame(3,8,32768,'o'); n+=32768;
+            assert(read_msg(&a,0)==0);
+        }
+        assert(released==rel+1 && !a.vring && a.vskip==n && a.pending==1 && a.frag[3].active);
+        assert(!a.frag[3].data==!(i&1));
+        frame(3,8,1000,'o'); n+=1000;
+        assert(read_msg(&a,0)==0 && a.vskip==n && !a.frag[3].n);
+        frame(3,11,6,'Y');                /* another single inside the dropped message */
+        assert(read_msg(&a,0)==1 && a.msg==a.single && a.msgn==6 && a.msg[0]=='Y' && a.msg[5]=='Y' && a.vskip==n);
+        frame(3,10,10,'o');
+        assert(read_msg(&a,0)==1 && a.msg==a.single && a.msgn==11 && !a.msg[0] && !a.msg[9] && a.msg[10]==0xff);
+        assert(!a.pending && !a.vskip && !a.vring && !a.frag[3].active && !a.frag[3].n);
+        frame(3,9,100,'n'); frame(3,10,100,'m');     /* the next message is normal again */
+        assert(read_msg(&a,0)==1 && a.msg==ring+54 && a.msgn==200 && a.msg[99]=='n' && a.msg[100]=='m' && !a.pending);
+    }
+    /* Exactly RXCAP still moves and arrives whole; one byte more does not. */
+    for(i=0;i<2;i++) {
+        int j;
+        for(j=0;j<8;j++) {
+            frame(3,j?8:9,32768,'a'+j);
+            if(!j) { a.rx[a.rxr+5]=4; a.rx[a.rxr+6]=0; }
+            assert(read_msg(&a,0)==0);
+        }
+        if(i) { frame(3,8,1,'x'); assert(read_msg(&a,0)==0); }
+        frame(3,11,5,'V');
+        assert(read_msg(&a,0)==1 && a.msg==a.single && a.msgn==5 && a.vskip==(i?RXCAP+1:0));
+        frame(3,10,0,0);
+        assert(read_msg(&a,0)==1 && a.msgn==(i?11:RXCAP) && !a.pending && !a.vskip);
+        if(!i) for(j=0;j<RXCAP;j++) assert(a.msg[j]=='a'+j/32768);
+    }
     ring_on=0;
     for(i=0;i<256;i++) free(a.frag[i].data);
     cpr.mbx=mb; cpr.session=k[14]=1; k[0]=0x44435043; k[1]=2; k[5]=1080000;

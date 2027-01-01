@@ -61,4 +61,6 @@
 #define AAP_HMI_PROFILE AAP_DIR "/hmi_profile.txt"  /* written by the plugin: HmiMain profile name or UNKNOWN */
 #define AAP_DRIVER_TXT AAP_DIR "/driver.txt"        /* "left" (default) or "right": driver seat */
 #define AAP_GPS_TXT   AAP_DIR "/gps.txt"            /* "off": do not send the CIC position to the phone */
+#define AAP_NAV_TXT   AAP_DIR "/nav.txt"            /* "on [img] [ms=N]": declare AA NavigationStatus channel 8 (log only) */
+#define AAP_HUD_TXT   AAP_DIR "/hud.txt"            /* "off" | "test [look|send]" | "on [send] [bg|fg=any] [gap=N]" */
 #endif

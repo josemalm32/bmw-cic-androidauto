@@ -427,11 +427,15 @@ static int driver_right(void)
     while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
     return *p == 'r' || *p == 'R';
 }
+#include "aa_nav.h"
+#include "aa_hud.h"
 static int send_sd_response(aa_t *a)
 {
     pb_t sd, ch, sub, cfg, item;
     unsigned mw, mh, dpi; int vfile, rhd = driver_right();
     g_gps_off = gps_off();
+    nav_cfg(a);
+    hud_cfg(a);
     memset(&sd, 0, sizeof sd);
     /* channel 2: sensor DRIVING_STATUS(13). NIGHT_DATA(10) is no longer announced: 1.0
        always reported "day", which overrides the phone's automatic day/night. Without the
@@ -473,6 +477,7 @@ static int send_sd_response(aa_t *a)
     /* v57b: no touchscreen_config -> AA uses rotary (non-touch) UI. */
     pb_u(&ch, 1, CH_INPUT); pb_msg(&ch, 4, &sub); pb_msg(&sd, 1, &ch);
     audio_discovery(&sd);
+    nav_discovery(&sd);
     pb_str(&sd, 2, "CIC");            /* head_unit_name */
     pb_str(&sd, 3, "BMW CIC");        /* car_model */
     pb_str(&sd, 4, "2010");           /* car_year */
@@ -734,6 +739,7 @@ static void input_drain(aa_t *a)
     input_events(a);
     mic_poll(a);
     vack_poll(a);
+    hud_tick(a);
     {   /* IDR request of a (re)attached cicaalive: answered here, every <= 100 ms. 1.0 only
            checked it in on_video(), i.e. when the phone sent a frame - which it does not do
            while the screen is static, so the picture stayed black after a display restart. */
@@ -816,6 +822,7 @@ static int dispatch(aa_t *a, int *stage, char *summary, size_t sn)
     }
     if (ch >= 4 && ch <= 6) return audio_dispatch(a,ch,id,b,n);
     if (ch == 7) return microphone_dispatch(a,id,b,n);
+    if (ch == CH_NAV) { nav_dispatch(a, id, b, n); hud_nav(a, id, b, n); return 0; }
     if (ch == CH_SENSOR && id == SENSOR_START_REQ) {
         pb_u(&r, 1, 0);
         send_msg(a, CH_SENSOR, 0, SENSOR_START_RESP, r.b, r.n);
@@ -1041,6 +1048,7 @@ out:
         for (ch = 0; ch < 256; ch++) free(a->frag[ch].data);
     }
     if (aa_audio[0].active) music_report(a, mono_us());
+    hud_end(a);
     mic_session_end();
     audio_close();
     av_close();

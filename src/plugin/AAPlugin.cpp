@@ -1663,6 +1663,8 @@ static volatile int g_hud_left = 0;
 static unsigned g_hud_ack_good = 0, g_hud_ack_refused = 0;
 static long g_hud_ack_ms = 0, g_hud_ready_ms = 0;
 static HudAreas g_hud_ar = {1, 2, 3, 4, 5};
+static HudBox g_hud_box = {63, 63, 31};
+static int g_hud_ar_custom = 0, g_hud_box_custom = 0;
 static HudQ g_hud_q;
 static HudState g_hud_st;
 static volatile unsigned g_hud_good = 0, g_hud_refused = 0, g_hud_wired = 0, g_hud_unwired = 0;
@@ -1673,8 +1675,10 @@ static void hud_session_reset() {
     if (f >= 0) { n = read(f, b, sizeof b - 1); close(f); }
     b[n > 0 ? n : 0] = 0;
     g_hud_mode = hud_parse_mode(b);
-    hud_parse_areas(b, &g_hud_ar);
+    g_hud_ar_custom = hud_parse_areas(b, &g_hud_ar, g_hud_prof ? &g_hud_prof->def_ar : 0);
+    g_hud_box_custom = hud_parse_box(b, &g_hud_box, g_hud_prof ? &g_hud_prof->def_box : 0);
     g_hud_off = 0; g_hud_tested = 0; g_hud_fail = 0; g_hud_why = -1;
+    g_hud_left = 0; g_hud_st.shown = 0;
     g_hud_good = g_hud_refused = g_hud_wired = g_hud_unwired = 0;
     g_hud_ack_clear = g_hud_ack = 0; g_hud_ready_ms = 0;
     g_hud_q.n = g_hud_q.at = 0;
@@ -1751,6 +1755,8 @@ static int hud_hook() {
     g_hud_hooked = -1;
     const HudProfile* p = hud_profile_find();
     if (!p) return 0;
+    if (!g_hud_ar_custom) g_hud_ar = p->def_ar;
+    if (!g_hud_box_custom) g_hud_box = p->def_box;
     unsigned long* u = (unsigned long*)p->slot_unknown;
     unsigned long* g = (unsigned long*)p->slot_gate;
     *u = (unsigned long)(p->msg_in_r11 ? &aap_hud_unknown_r11 : &aap_hud_unknown_r8);
@@ -1850,7 +1856,16 @@ static void hud_drop(int why) {
     g_hud_q.n = g_hud_q.at = g_hud_ack = 0; g_hud_st.shown = 0; g_hud_ready_ms = 0;
     hud_say(why);
 }
-static void hud_failed() { hud_drop(4); if (++g_hud_fail >= 20) g_hud_off = 1; }
+static void hud_failed() {
+    if (g_hud_why != 4) {
+        alog_val("HUD fail wired", (int)g_hud_wired);
+        alog_val("HUD fail unwired", (int)g_hud_unwired);
+        alog_val("HUD fail good", (int)g_hud_good);
+        alog_val("HUD fail refused", (int)g_hud_refused);
+    }
+    hud_drop(4);
+    if (++g_hud_fail >= 20) g_hud_off = 1;
+}
 static void hud_yield() { if (g_hud_st.shown) g_hud_tested = 1; g_hud_left = 0; hud_drop(2); }
 
 static void hud_send_tick(int playing) {
@@ -1893,21 +1908,28 @@ static void hud_send_tick(int playing) {
     g_hud_ack = 0;
     if (want && !g_hud_st.shown) shown_ms = mono_ms();
     if (want) g_hud_left = 1; else g_hud_st.shown = 1;
-    if (!want) hud_update(&g_hud_q, &g_hud_st, &g_hud_ar, 0);
-    else if (g_hud_q.at >= g_hud_q.n) hud_update(&g_hud_q, &g_hud_st, &g_hud_ar, &f);
+    if (!want) hud_update(&g_hud_q, &g_hud_st, &g_hud_ar, 0, &g_hud_box);
+    else if (g_hud_q.at >= g_hud_q.n) hud_update(&g_hud_q, &g_hud_st, &g_hud_ar, &f, &g_hud_box);
     if (want) hud_say(0);
+    const HudProfile* pr = g_hud_prof;
+    int wait_ack = pr && pr->wait_ack;
     for (int i = 0; i < 14 && g_hud_q.at < g_hud_q.n; ++i, ++g_hud_q.at) {
         if (g_hud_q.at == g_hud_q.one && i + g_hud_q.one_n > 14) break;
-        if (g_hud_q.ack && g_hud_q.n - g_hud_q.at == g_hud_q.ack) {
+        if (wait_ack && g_hud_q.ack && g_hud_q.n - g_hud_q.at == g_hud_q.ack) {
             if (i) break;
             g_hud_ack_good = g_hud_good; g_hud_ack_refused = g_hud_refused;
         }
         if (hud_bmw_guidance() == 1) { hud_yield(); return; }
         if (g_hud_q.bad || !hud_send_cmd(fn, &g_hud_q.c[g_hud_q.at])) { hud_failed(); return; }
     }
-    if (g_hud_q.ack && g_hud_q.at >= g_hud_q.n) {
-        g_hud_ack = g_hud_q.ack; g_hud_q.ack = 0;
-        g_hud_ack_clear = !want; g_hud_ack_ms = mono_ms();
+    if (g_hud_q.at >= g_hud_q.n) {
+        if (wait_ack && g_hud_q.ack) {
+            g_hud_ack = g_hud_q.ack; g_hud_q.ack = 0;
+            g_hud_ack_clear = !want; g_hud_ack_ms = mono_ms();
+        } else {
+            g_hud_q.ack = 0;
+            if (!want) g_hud_left = 0;
+        }
     }
 }
 

@@ -218,12 +218,22 @@ int main() {
     assert(hud_parse_mode("on send fg=any") == HM_ON_SEND_BG);
 
     HudAreas parsed_ar;
-    hud_parse_areas("on send", &parsed_ar);
+    assert(hud_parse_areas("on send", &parsed_ar) == 0);
     assert(parsed_ar.frame == 1 && parsed_ar.road == 2 && parsed_ar.dist == 3 && parsed_ar.a == 4 && parsed_ar.b == 5);
-    hud_parse_areas("on send areas=1,6,7,8,9", &parsed_ar);
+    assert(hud_parse_areas("on send", &parsed_ar, &kHudProfiles[0].def_ar) == 0);
+    assert(parsed_ar.frame == 1 && parsed_ar.road == 2 && parsed_ar.dist == 3 && parsed_ar.a == 5 && parsed_ar.b == 6);
+    assert(hud_parse_areas("on send areas=1,6,7,8,9", &parsed_ar, &kHudProfiles[0].def_ar) == 1);
     assert(parsed_ar.frame == 1 && parsed_ar.road == 6 && parsed_ar.dist == 7 && parsed_ar.a == 8 && parsed_ar.b == 9);
-    hud_parse_areas("on send areas=bad", &parsed_ar);
+    assert(hud_parse_areas("on send areas=bad", &parsed_ar) == 0);
     assert(parsed_ar.frame == 1 && parsed_ar.road == 2 && parsed_ar.dist == 3 && parsed_ar.a == 4 && parsed_ar.b == 5);
+    assert(kHudProfiles[0].wait_ack == 0 && kHudProfiles[1].wait_ack == 1);
+    HudBox parsed_box;
+    assert(hud_parse_box("on send", &parsed_box, &kHudProfiles[0].def_box) == 0);
+    assert(parsed_box.cx == 63 && parsed_box.cy == 16 && parsed_box.half == 16);
+    assert(hud_parse_box("on send box=42,38,24", &parsed_box, &kHudProfiles[0].def_box) == 1);
+    assert(parsed_box.cx == 42 && parsed_box.cy == 38 && parsed_box.half == 24);
+    assert(hud_parse_box("on send box=bad", &parsed_box) == 0);
+    assert(parsed_box.cx == 63 && parsed_box.cy == 63 && parsed_box.half == 31);
 
     /* 2. Gateway filter & 12-byte MTP wire header */
     assert(hud_ours(0x82, 0x204, 6) == 1);

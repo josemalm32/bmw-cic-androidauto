@@ -26,16 +26,22 @@ enum {
     HF_UNKNOWN, HF_SINK, HF_VALID, HF_N
 };
 
+struct HudAreas { unsigned char frame, road, dist, a, b; };
+struct HudBox { unsigned char cx, cy, half; };
+
 struct HudProfile {
     const char* name;
     HudFp fp[HF_N];
     unsigned long vt_term, slot_unknown, slot_gate, vt_selection, vt_rg, ret_unknown;
     unsigned px_sink, px_device, px_block, px_state, px_state_ready;
     unsigned px_selection, rg_guidance_off, hb_channel;
-    /* ABI flags: 0947B uses create(&out), send frees msg, reply msg in r8.
+    /* ABI flags: 0947B uses create(&out), send frees msg, reply msg in r8, wait_ack=1.
      * CIC_L6_1107 (e.g. F30 1123S) uses stack msg[40] + make(msg, -1) + create(fn, msg, 6)
-     * + send(fn, msg) + msg_end(msg), reply msg in r11. Both use 4-arg add16/add8(min, max). */
-    int create_allocs, add_minmax, send_frees, msg_in_r11;
+     * + send(fn, msg) + msg_end(msg), reply msg in r11, default areas {1,2,3,5,6} (area 4 is
+     * L6 Unit), default box {63,16,16}, and wait_ack=0 (gateway routes subtype 1 replies to nav). */
+    int create_allocs, add_minmax, send_frees, msg_in_r11, wait_ack;
+    HudAreas def_ar;
+    HudBox def_box;
 };
 
 static unsigned hud_fnv(const unsigned char* p, unsigned n)
@@ -71,7 +77,9 @@ static const HudProfile kHudProfiles[] = {
         0x09228854UL, 0x09228878UL, 0x0922a71cUL, 0x092287f8UL, 0x0921a094UL, 0x08d171d0UL,
         52u, 56u, 58u, 88u, 2u,
         0x6c8u, 0x14c0u, 0x910u,
-        0, 1, 0, 1
+        0, 1, 0, 1, 0,
+        {1, 2, 3, 5, 6},
+        {63, 16, 16}
     },
     {
         "B1003-500-0947B",
@@ -95,7 +103,9 @@ static const HudProfile kHudProfiles[] = {
         0x08d3a194UL, 0x08d3a1b8UL, 0x08d3b994UL, 0x08d3a138UL, 0x08d2d5fcUL, 0x08a6928cUL,
         52u, 56u, 58u, 88u, 1u,
         0x6c0u, 0x14b8u, 0xa8cu,
-        1, 1, 1, 0
+        1, 1, 1, 0, 1,
+        {1, 2, 3, 4, 5},
+        {63, 63, 31}
     }
 };
 enum { HUD_PROFILE_COUNT = (int)(sizeof(kHudProfiles) / sizeof(kHudProfiles[0])) };
@@ -133,13 +143,12 @@ static int hud_parse_mode(const char* b)
 }
 
 /* ---- HUD_Terminal areas & command queue ---- */
-struct HudAreas { unsigned char frame, road, dist, a, b; };
-
-/* Optional "areas=F,R,D,A,B" override in hud.txt; defaults to standard {1, 2, 3, 4, 5}. */
-static void hud_parse_areas(const char* b, HudAreas* ar)
+/* Optional "areas=F,R,D,A,B" override in hud.txt; returns 1 if overridden, 0 if default. */
+static int hud_parse_areas(const char* b, HudAreas* ar, const HudAreas* def = 0)
 {
-    ar->frame = 1; ar->road = 2; ar->dist = 3; ar->a = 4; ar->b = 5;
-    if (!b) return;
+    if (def) *ar = *def;
+    else { ar->frame = 1; ar->road = 2; ar->dist = 3; ar->a = 4; ar->b = 5; }
+    if (!b) return 0;
     const char* p = 0;
     for (const char* s = b; *s; ++s) {
         if (s[0] == 'a' && s[1] == 'r' && s[2] == 'e' && s[3] == 'a' && s[4] == 's' && s[5] == '=') {
@@ -147,17 +156,45 @@ static void hud_parse_areas(const char* b, HudAreas* ar)
             break;
         }
     }
-    if (!p) return;
+    if (!p) return 0;
     unsigned v[5] = {0, 0, 0, 0, 0};
     for (int i = 0; i < 5; ++i) {
-        if (*p < '0' || *p > '9') return;
+        if (*p < '0' || *p > '9') return 0;
         unsigned x = 0;
-        while (*p >= '0' && *p <= '9') { x = x * 10 + (unsigned)(*p++ - '0'); if (x > 255) return; }
+        while (*p >= '0' && *p <= '9') { x = x * 10 + (unsigned)(*p++ - '0'); if (x > 255) return 0; }
         v[i] = x;
-        if (i < 4) { if (*p != ',') return; ++p; }
+        if (i < 4) { if (*p != ',') return 0; ++p; }
     }
     ar->frame = (unsigned char)v[0]; ar->road = (unsigned char)v[1];
     ar->dist = (unsigned char)v[2]; ar->a = (unsigned char)v[3]; ar->b = (unsigned char)v[4];
+    return 1;
+}
+
+/* Optional "box=CX,CY,R" override in hud.txt; returns 1 if overridden, 0 if default. */
+static int hud_parse_box(const char* b, HudBox* bx, const HudBox* def = 0)
+{
+    if (def) *bx = *def;
+    else { bx->cx = 63; bx->cy = 63; bx->half = 31; }
+    if (!b) return 0;
+    const char* p = 0;
+    for (const char* s = b; *s; ++s) {
+        if (s[0] == 'b' && s[1] == 'o' && s[2] == 'x' && s[3] == '=') {
+            p = s + 4;
+            break;
+        }
+    }
+    if (!p) return 0;
+    unsigned v[3] = {0, 0, 0};
+    for (int i = 0; i < 3; ++i) {
+        if (*p < '0' || *p > '9') return 0;
+        unsigned x = 0;
+        while (*p >= '0' && *p <= '9') { x = x * 10 + (unsigned)(*p++ - '0'); if (x > 255) return 0; }
+        v[i] = x;
+        if (i < 2) { if (*p != ',') return 0; ++p; }
+    }
+    if (v[2] < 8 || v[2] > 120) return 0;
+    bx->cx = (unsigned char)v[0]; bx->cy = (unsigned char)v[1]; bx->half = (unsigned char)v[2];
+    return 1;
 }
 
 enum { HUD_DATA_MAX = 40, HUD_HEAD = 12, HUD_QMAX = 40 };
@@ -246,7 +283,7 @@ struct HudFrame {
     char dist[12], unit[4];
 };
 
-struct HudPen { HudQ* q; unsigned area; int item, mirror; };
+struct HudPen { HudQ* q; unsigned area; int item, mirror; HudBox box; };
 
 static int hud_sin1024(int deg)
 {
@@ -258,6 +295,18 @@ static int hud_sin1024(int deg)
 }
 
 static int hud_round1024(int v) { return (v + (v < 0 ? -512 : 512)) / 1024; }
+
+static void pen_pt(HudQ* q, HudCmd* m, const HudBox* b, int x, int y)
+{
+    int sx = (x * (int)b->half + (x < 0 ? -(HUD_HALF / 2) : (HUD_HALF / 2))) / HUD_HALF;
+    int sy = (y * (int)b->half + (y < 0 ? -(HUD_HALF / 2) : (HUD_HALF / 2))) / HUD_HALF;
+    int ox = (int)b->cx + sx;
+    int oy = (int)b->cy + sy;
+    if (ox < 0) ox = 0;
+    if (oy < 0) oy = 0;
+    hq_16(q, m, ox);
+    hq_16(q, m, oy);
+}
 
 /* Emit one convex polygon along heading deg (clockwise, 0 = up) from (x,y). */
 static void pen_piece(HudPen* p, int x, int y, int deg, int from, int to, int w0, int w1)
@@ -273,8 +322,7 @@ static void pen_piece(HudPen* p, int x, int y, int deg, int from, int to, int w0
         int py = y + hud_round1024(sd[i] * s - al[i] * c);
         px = px < -HUD_HALF ? -HUD_HALF : px > HUD_HALF ? HUD_HALF : px;
         py = py < -HUD_HALF ? -HUD_HALF : py > HUD_HALF ? HUD_HALF : py;
-        hq_16(p->q, m, HUD_MID + (p->mirror ? -px : px));
-        hq_16(p->q, m, HUD_MID + py);
+        pen_pt(p->q, m, &p->box, p->mirror ? -px : px, py);
     }
 }
 
@@ -288,17 +336,20 @@ static void pen_ring(HudPen* p, int x, int y, int in_r, int out_r)
         hq_8(p->q, m, 3);
         hq_8(p->q, m, 4);
         for (int i = 0; i < 4; ++i) {
-            hq_16(p->q, m, HUD_MID + x + hud_round1024(r[i] * hud_sin1024(d[i])));
-            hq_16(p->q, m, HUD_MID + y - hud_round1024(r[i] * hud_sin1024(d[i] + 90)));
+            int rx = x + hud_round1024(r[i] * hud_sin1024(d[i]));
+            int ry = y - hud_round1024(r[i] * hud_sin1024(d[i] + 90));
+            pen_pt(p->q, m, &p->box, rx, ry);
         }
     }
 }
 
-static void hud_picture(HudQ* q, unsigned area, const HudFrame* f)
+static void hud_picture(HudQ* q, unsigned area, const HudFrame* f, const HudBox* box)
 {
     HudPen p;
     int deg;
     p.q = q; p.area = area; p.item = 0; p.mirror = f->left;
+    if (box) p.box = *box;
+    else { p.box.cx = HUD_MID; p.box.cy = HUD_MID; p.box.half = HUD_HALF; }
     switch (f->icon) {
     case HP_STRAIGHT:
         pen_piece(&p, 0, 31, 0, 0, 38, 5, 5);
@@ -346,11 +397,11 @@ static void hud_picture(HudQ* q, unsigned area, const HudFrame* f)
  * `a` off and `b` on does not expose a stale arrow. */
 struct HudState { int shown; HudFrame f; };
 
-static void hud_draw(HudQ* q, unsigned area, const HudFrame* f)
+static void hud_draw(HudQ* q, unsigned area, const HudFrame* f, const HudBox* box)
 {
     hq_empty(q, area);
     hq_8(q, hq_new(q, 0x21b, area), 2);
-    hud_picture(q, area, f);
+    hud_picture(q, area, f, box);
 }
 
 static void hud_switch(HudQ* q, unsigned from, unsigned to)
@@ -365,7 +416,7 @@ static int hud_str_eq(const char* a, const char* b)
 }
 
 /* Queue the commands to transition from `s` to `f` (f == 0 clears everything). */
-static void hud_update(HudQ* q, HudState* s, const HudAreas* ar, const HudFrame* f)
+static void hud_update(HudQ* q, HudState* s, const HudAreas* ar, const HudFrame* f, const HudBox* box = 0)
 {
     int first = !s->shown;
     int pic = first || !f || f->icon != s->f.icon || f->left != s->f.left || f->angle != s->f.angle;
@@ -390,11 +441,11 @@ static void hud_update(HudQ* q, HudState* s, const HudAreas* ar, const HudFrame*
         hq_show(q, ar->b, 0);
         hq_show(q, ar->dist, 1);
         hq_show(q, ar->road, 1);
-        hud_draw(q, ar->a, f);
+        hud_draw(q, ar->a, f, box);
         hq_show(q, ar->a, 1);
         s->shown = 1;
     } else if (pic) {
-        hud_draw(q, ar->b, f);
+        hud_draw(q, ar->b, f, box);
         hud_switch(q, ar->a, ar->b);
     }
     q->one = q->n - 1;
@@ -418,7 +469,7 @@ static void hud_update(HudQ* q, HudState* s, const HudAreas* ar, const HudFrame*
     }
     if (pic && !first) q->one_n = q->n - q->one;
     if (first) hq_show(q, ar->frame, 1);
-    else if (pic) { hud_draw(q, ar->a, f); hud_switch(q, ar->b, ar->a); }
+    else if (pic) { hud_draw(q, ar->a, f, box); hud_switch(q, ar->b, ar->a); }
     if (pic) { hq_empty(q, ar->b); q->ack = 1; }
     s->f = *f;
 }

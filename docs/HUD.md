@@ -28,9 +28,9 @@ Opt-in support for showing Android Auto turn-by-turn navigation guidance (maneuv
 
 - **AA Navigation Status & dry-run logging**: Works on all CIC builds.
 - **`HmiMain` MOST sender**:
-  - `B1107-501-1123S` (F30 CIC_L6_1107 Build 46): 15/15 fingerprints + vtable slots + `1107` ABI verified against `HmiMain` ELF; ready for car test (`test look` -> `test send` -> `on send`).
-  - `B1003-500-0947B` (E61 CIC 4.6.11 Build 51): Profile table populated (proven on-car in Issue #168).
-  - Optional `areas=F,R,D,A,B` in `hud.txt` overrides the default `{1,2,3,4,5}` HUD area IDs if a car's `HUD_Terminal` layout differs.
+  - `B1107-501-1123S` (F30 CIC_L6_1107 Build 46): 15/15 fingerprints + vtable slots + `1107` ABI verified on-car; defaults to F30 L6 areas `{1,2,3,5,6}` (`4` is `Unit`), arrow box `{63,16,16}`, and `wait_ack=0` (MTP gateway routes `subtype 1` replies to `CicHighEceUsaSecond`).
+  - `B1003-500-0947B` (E61 CIC 4.6.11 Build 51): Profile table populated with areas `{1,2,3,4,5}`, box `{63,63,31}`, and `wait_ack=1` (proven on-car in Issue #168).
+  - Optional `areas=F,R,D,A,B` and `box=CX,CY,R` in `hud.txt` override the profile's default HUD area IDs and arrow center/radius if a car's `HUD_Terminal` layout differs.
 
 ## Credits
 

@@ -29,6 +29,7 @@
 #include <unistd.h>
 #include "aap_paths.h"
 #include "l1/aa_l1.h"
+#include "hud_send.h"
 
 /* QNX 6.3 libc (no C++ runtime headers available for this target). */
 extern "C" {
@@ -194,6 +195,8 @@ typedef void (*fn_vint)(int);
 static fn_vint g_aa_mic_hold = 0;          /* libcicaa: hold the car microphone while AA is shown */
 static fn_int g_aa_speech_want = 0;        /* libcicaa: 1 = mic, 2 = playback */
 static fn_int g_aa_lost = 0;               /* libcicaa: last session broke (optional export) */
+typedef int (*fn_hud)(int*, char*, char*);
+static fn_hud g_aa_hud = 0;                /* libcicaa: cicaa_hud (optional HUD guidance) */
 /* Reconnect after a broken session (issue 45), also with Autoconnect off: attempts left, and
  * whether AA was off screen when it broke (then it comes back in the background). */
 static volatile int g_recover_n = 0, g_recover_hidden = 0;
@@ -1648,6 +1651,266 @@ struct NativeBackend {
         return r < 0 || st != 0 ? 2 : 1;
     }
 };
+/* ======================= HUD guidance sender (MOST FBlock 0x82) =======================
+ * Opt-in via /mnt/hbdebug/aap/hud.txt (default off). Profile-driven: every HmiMain build
+ * in kHudProfiles[] is verified by all 15 FNV-1a code fingerprints + both vtable slots
+ * before any hook is installed or any HmiMain method is called. BMW native guidance
+ * (CPxyNavigation::CRG_GuidanceActive) always takes priority. */
+static const HudProfile* g_hud_prof = 0;
+static int g_hud_mode = HM_OFF, g_hud_hooked = 0, g_hud_off = 0, g_hud_why = -1;
+static int g_hud_tested = 0, g_hud_fail = 0, g_hud_ack = 0, g_hud_ack_clear = 0;
+static volatile int g_hud_left = 0;
+static unsigned g_hud_ack_good = 0, g_hud_ack_refused = 0;
+static long g_hud_ack_ms = 0, g_hud_ready_ms = 0;
+static HudAreas g_hud_ar = {1, 2, 3, 4, 5};
+static HudQ g_hud_q;
+static HudState g_hud_st;
+static volatile unsigned g_hud_good = 0, g_hud_refused = 0, g_hud_wired = 0, g_hud_unwired = 0;
+
+static void hud_session_reset() {
+    char b[96];
+    int f = open(AAP_HUD_TXT, 0), n = 0;
+    if (f >= 0) { n = read(f, b, sizeof b - 1); close(f); }
+    b[n > 0 ? n : 0] = 0;
+    g_hud_mode = hud_parse_mode(b);
+    hud_parse_areas(b, &g_hud_ar);
+    g_hud_off = 0; g_hud_tested = 0; g_hud_fail = 0; g_hud_why = -1;
+    g_hud_good = g_hud_refused = g_hud_wired = g_hud_unwired = 0;
+    g_hud_ack_clear = g_hud_ack = 0; g_hud_ready_ms = 0;
+    g_hud_q.n = g_hud_q.at = 0;
+    if (g_hud_mode != HM_OFF) alog_val("HUD cfg mode", g_hud_mode);
+}
+
+extern "C" __attribute__((visibility("hidden"))) int aap_hud_answer(
+        void* self, unsigned fkt, const unsigned char* msg, unsigned long ret) {
+    const HudProfile* p = g_hud_prof;
+    if (p && hud_ours(0x82, fkt & 0xffff, 6)) {
+        unsigned op = (ret == p->ret_unknown && msg) ? msg[8] : 0;
+        if (op == 0x0d || op == 0x0c) g_hud_good = g_hud_good + 1;
+        else g_hud_refused = g_hud_refused + 1;
+        return 1;
+    }
+    return p ? ((int (*)(void*, unsigned))p->fp[HF_UNKNOWN].at)(self, fkt) : 0;
+}
+#if defined(__SH4__) || defined(__sh__)
+extern "C" __attribute__((visibility("hidden"))) int aap_hud_unknown_r8(void*, unsigned);
+extern "C" __attribute__((visibility("hidden"))) int aap_hud_unknown_r11(void*, unsigned);
+__asm__(
+    ".text\n\t.align 2\n"
+    ".globl aap_hud_unknown_r8\n\t.hidden aap_hud_unknown_r8\n\t.type aap_hud_unknown_r8,@function\n"
+    "aap_hud_unknown_r8:\n\tmov r8,r6\n\tsts pr,r7\n\tmov.l 2f,r0\n\tbraf r0\n\tnop\n"
+    "1:\t.align 2\n2:\t.long aap_hud_answer-1b\n"
+    ".globl aap_hud_unknown_r11\n\t.hidden aap_hud_unknown_r11\n\t.type aap_hud_unknown_r11,@function\n"
+    "aap_hud_unknown_r11:\n\tmov r11,r6\n\tsts pr,r7\n\tmov.l 4f,r0\n\tbraf r0\n\tnop\n"
+    "3:\t.align 2\n4:\t.long aap_hud_answer-3b\n"
+);
+#else
+extern "C" int aap_hud_unknown_r8(void* self, unsigned fkt) { return aap_hud_answer(self, fkt, 0, 0); }
+extern "C" int aap_hud_unknown_r11(void* self, unsigned fkt) { return aap_hud_answer(self, fkt, 0, 0); }
+#endif
+
+typedef int (*HudGateFn)(void*, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, const unsigned char*);
+static int hud_gate(void* self, unsigned own, unsigned device, unsigned block, unsigned inst,
+                    unsigned fkt, unsigned op, unsigned len, const unsigned char* data) {
+    const HudProfile* p = g_hud_prof;
+    if (!p || !hud_ours(block & 255, fkt & 0xffff, op & 255))
+        return p ? ((HudGateFn)p->fp[HF_GATE].at)(self, own, device, block, inst, fkt, op, len, data) : 0;
+    unsigned char m[HUD_HEAD + HUD_DATA_MAX];
+    void* ch = (char*)self + p->hb_channel;
+    unsigned n = hud_wire(m, device & 0xffff, inst & 255, fkt & 0xffff, data, len);
+    int ok = n && ((int (*)(void*))p->fp[HF_CH_OPEN].at)(ch) &&
+             ((int (*)(void*, const void*, unsigned))p->fp[HF_CH_WRITE].at)(ch, m, n);
+    if (ok) g_hud_wired = g_hud_wired + 1; else g_hud_unwired = g_hud_unwired + 1;
+    return ok;
+}
+
+static const HudProfile* hud_profile_find() {
+    if (g_hud_prof) return g_hud_prof;
+    for (int k = 0; k < HUD_PROFILE_COUNT; ++k) {
+        const HudProfile* p = &kHudProfiles[k];
+        int ok = 1;
+        for (unsigned i = 0; i < HF_N; ++i) {
+            if (hud_fnv((const unsigned char*)p->fp[i].at, p->fp[i].len) != p->fp[i].fnv) {
+                ok = 0; break;
+            }
+        }
+        if (!ok) continue;
+        unsigned long* u = (unsigned long*)p->slot_unknown;
+        unsigned long* g = (unsigned long*)p->slot_gate;
+        if (*u != p->fp[HF_UNKNOWN].at || *g != p->fp[HF_GATE].at) continue;
+        g_hud_prof = p;
+        alog(p->name);
+        return p;
+    }
+    alog("HUD: no matching HmiMain profile, off");
+    return 0;
+}
+
+static int hud_hook() {
+    if (g_hud_hooked) return g_hud_hooked > 0;
+    g_hud_hooked = -1;
+    const HudProfile* p = hud_profile_find();
+    if (!p) return 0;
+    unsigned long* u = (unsigned long*)p->slot_unknown;
+    unsigned long* g = (unsigned long*)p->slot_gate;
+    *u = (unsigned long)(p->msg_in_r11 ? &aap_hud_unknown_r11 : &aap_hud_unknown_r8);
+    *g = (unsigned long)&hud_gate;
+    g_hud_hooked = 1;
+    alog("HUD: profile verified, hooks installed");
+    return 1;
+}
+
+static void hud_unhook() {
+    if (g_hud_hooked <= 0 || !g_hud_prof) return;
+    *(unsigned long*)g_hud_prof->slot_unknown = g_hud_prof->fp[HF_UNKNOWN].at;
+    *(unsigned long*)g_hud_prof->slot_gate = g_hud_prof->fp[HF_GATE].at;
+    g_hud_hooked = 0;
+}
+
+static char* hud_function() {
+    const HudProfile* pr = g_hud_prof;
+    if (!pr) return 0;
+    char* p = (char*)((void* (*)(unsigned))pr->fp[HF_TERM].at)(0);
+    if (!p || *(unsigned long*)p != pr->vt_term ||
+        *(unsigned long*)(p + pr->px_selection) != pr->vt_selection) return 0;
+    char* fn = p + pr->px_selection;
+    unsigned dev = *(unsigned short*)(p + pr->px_device);
+    if (*(char**)(fn + 20) != p || !*(void**)(p + pr->px_sink) ||
+        *(unsigned*)(p + pr->px_state) != pr->px_state_ready ||
+        *(unsigned char*)(p + pr->px_block) != 0x82 ||
+        *(unsigned char*)(p + pr->px_block + 1) != 0 ||
+        dev == 0 || dev == 0xffff) return 0;
+    return fn;
+}
+
+/* 1 = BMW native guidance active, 0 = inactive, -1 = unknown. */
+static int hud_bmw_guidance() {
+    const HudProfile* pr = g_hud_prof;
+    if (!pr) return -1;
+    char* nav = (char*)((void* (*)(unsigned))pr->fp[HF_NAV].at)(0);
+    if (!nav) return -1;
+    const char* rg = nav + pr->rg_guidance_off;
+    if (*(const unsigned long*)rg != pr->vt_rg) return -1;
+    if (*(const unsigned long*)(rg + 100) == 0) return -1;
+    return *(const unsigned long*)(rg + 124) != 0 ? 1 : 0;
+}
+
+static void hud_look() {
+    g_hud_off = 1;
+    const HudProfile* pr = hud_profile_find();
+    if (!pr) return;
+    char* p = (char*)((void* (*)(unsigned))pr->fp[HF_TERM].at)(0);
+    if (!p || *(unsigned long*)p != pr->vt_term) { alog("HUD look: no HUD_Terminal proxy"); return; }
+    alog_val("HUD look: device", *(unsigned short*)(p + pr->px_device));
+    alog_val("HUD look: instance", *(unsigned char*)(p + pr->px_block + 1));
+    alog_val("HUD look: state", *(int*)(p + pr->px_state));
+    alog_val("HUD look: sink", *(void**)(p + pr->px_sink) != 0);
+    alog_val("HUD look: BMW guidance", hud_bmw_guidance());
+    alog_val("HUD look: ready", hud_function() != 0);
+}
+
+static int hud_send_cmd(char* fn, const HudCmd* c) {
+    const HudProfile* pr = g_hud_prof;
+    if (!pr) return 0;
+    typedef int (*AddFn)(void*, unsigned, unsigned, unsigned);
+    if (pr->create_allocs) {
+        unsigned char* m = 0;
+        if (!((int (*)(void*, void*, unsigned))pr->fp[HF_CREATE].at)(fn, &m, 6) || !m) return 0;
+        *(unsigned short*)(m + 6) = c->fkt;
+        int ok = ((AddFn)pr->fp[HF_ADD16].at)(m, ((unsigned)c->d[0] << 8) | c->d[1], 0, 0xffff);
+        for (unsigned i = 2; ok && i < c->len; ++i)
+            ok = ((AddFn)pr->fp[HF_ADD8].at)(m, c->d[i], 0, 255);
+        if (!ok) { ((void (*)(void*))pr->fp[HF_MSG_END].at)(m); return 0; }
+        return ((int (*)(void*, void*))pr->fp[HF_SEND].at)(fn, m);
+    }
+    unsigned char m[40];
+    ((void (*)(void*, int))pr->fp[HF_MAKE].at)(m, -1);
+    int ok = ((int (*)(void*, void*, unsigned))pr->fp[HF_CREATE].at)(fn, m, 6);
+    if (ok) {
+        *(unsigned short*)(m + 6) = c->fkt;
+        ok = ((AddFn)pr->fp[HF_ADD16].at)(m, ((unsigned)c->d[0] << 8) | c->d[1], 0, 0xffff);
+        for (unsigned i = 2; ok && i < c->len; ++i)
+            ok = ((AddFn)pr->fp[HF_ADD8].at)(m, c->d[i], 0, 255);
+        if (ok) ok = ((int (*)(void*, void*))pr->fp[HF_SEND].at)(fn, m);
+    }
+    ((void (*)(void*))pr->fp[HF_MSG_END].at)(m);
+    return ok;
+}
+
+static void hud_say(int why) {
+    static const char* const t[] = {
+        "HUD: drawing", "HUD: idle", "HUD: BMW guidance active or unknown, yielding",
+        "HUD: HUD_Terminal not connected", "HUD: OFF (command failed)",
+        "HUD: OFF (commands refused)", "HUD: test frame done"
+    };
+    if (why != g_hud_why) { g_hud_why = why; alog(t[why]); }
+}
+
+static void hud_drop(int why) {
+    g_hud_q.n = g_hud_q.at = g_hud_ack = 0; g_hud_st.shown = 0; g_hud_ready_ms = 0;
+    hud_say(why);
+}
+static void hud_failed() { hud_drop(4); if (++g_hud_fail >= 20) g_hud_off = 1; }
+static void hud_yield() { if (g_hud_st.shown) g_hud_tested = 1; g_hud_left = 0; hud_drop(2); }
+
+static void hud_send_tick(int playing) {
+    if (g_hud_mode == HM_OFF || g_hud_off || !g_aa_hud) return;
+    if (g_hud_mode == HM_TEST_LOOK) { hud_look(); return; }
+    HudFrame f;
+    int want = playing && g_aa_hud(&f.icon, f.dist, f.unit) && f.icon != HP_NONE;
+    static long shown_ms = 0;
+    if (g_hud_refused >= 3 || g_hud_fail) want = 0;
+    if (!hud_hook()) { g_hud_off = 1; return; }
+    int bmw = hud_bmw_guidance();
+    if (bmw == 1) { hud_yield(); return; }
+    if (bmw < 0) want = 0;
+    if (g_hud_ack && g_hud_good - g_hud_ack_good >= (unsigned)g_hud_ack &&
+        g_hud_refused == g_hud_ack_refused) {
+        g_hud_ack = 0;
+        if (g_hud_ack_clear) g_hud_left = 0;
+    }
+    if (g_hud_mode == HM_TEST_SEND) {
+        if (g_hud_st.shown && (!want || (unsigned long)(mono_ms() - shown_ms) >= 6000UL))
+            g_hud_tested = 1;
+        if (g_hud_tested) {
+            want = 0;
+            if (!g_hud_left && g_hud_refused < 3 && !g_hud_fail) { g_hud_off = 1; hud_say(6); return; }
+        }
+    }
+    if (!want && !g_hud_left) {
+        hud_say(bmw < 0 ? 2 : 1);
+        if (g_hud_refused >= 3 || g_hud_fail) { g_hud_off = 1; hud_say(g_hud_fail ? 4 : 5); }
+        return;
+    }
+    char* fn = hud_function();
+    if (!fn) { hud_drop(3); return; }
+    if (!g_hud_ready_ms) g_hud_ready_ms = mono_ms();
+    if ((unsigned long)(mono_ms() - g_hud_ready_ms) < 3000UL) return;
+    if (g_hud_ack && g_hud_ack_clear == !want) {
+        if ((unsigned long)(mono_ms() - g_hud_ack_ms) >= 2000UL) hud_failed();
+        return;
+    }
+    g_hud_ack = 0;
+    if (want && !g_hud_st.shown) shown_ms = mono_ms();
+    if (want) g_hud_left = 1; else g_hud_st.shown = 1;
+    if (!want) hud_update(&g_hud_q, &g_hud_st, &g_hud_ar, 0);
+    else if (g_hud_q.at >= g_hud_q.n) hud_update(&g_hud_q, &g_hud_st, &g_hud_ar, &f);
+    if (want) hud_say(0);
+    for (int i = 0; i < 14 && g_hud_q.at < g_hud_q.n; ++i, ++g_hud_q.at) {
+        if (g_hud_q.at == g_hud_q.one && i + g_hud_q.one_n > 14) break;
+        if (g_hud_q.ack && g_hud_q.n - g_hud_q.at == g_hud_q.ack) {
+            if (i) break;
+            g_hud_ack_good = g_hud_good; g_hud_ack_refused = g_hud_refused;
+        }
+        if (hud_bmw_guidance() == 1) { hud_yield(); return; }
+        if (g_hud_q.bad || !hud_send_cmd(fn, &g_hud_q.c[g_hud_q.at])) { hud_failed(); return; }
+    }
+    if (g_hud_q.ack && g_hud_q.at >= g_hud_q.n) {
+        g_hud_ack = g_hud_q.ack; g_hud_q.ack = 0;
+        g_hud_ack_clear = !want; g_hud_ack_ms = mono_ms();
+    }
+}
+
 static void auto_tick(bmw::PluginApp* app) {
     pthread_mutex_lock(g_auto_mtx);
     int command = g_auto_command; g_auto_command = 0; int abort = g_auto_abort;
@@ -1664,6 +1927,7 @@ static void auto_tick(bmw::PluginApp* app) {
     aal1_tick();
     menu_hold(mono_ms());
     park_tick(app);
+    hud_send_tick(!abort && (g_auto_player.phase == AUTO_PLAYING || g_hud_mode == HM_ON_SEND_BG));
     pthread_mutex_lock(g_auto_mtx);
     /* Also keep ticking while the camera view is on (cam_tick() watches it) and while a
        park / unpark is pending. MENU parks in the focus handler itself (key_dispatch). */
@@ -1934,8 +2198,10 @@ static bool connect_aa(bmw::PluginApp* app, int automatic) {
         g_aa_mic_conn = (fn_vint)dlsym(h, "cicaa_mic_connection");
         if (g_aa_mic_conn) g_aa_mic_conn(0);
         g_aa_lost = (fn_int)dlsym(h, "cicaa_lost");
+        g_aa_hud = (fn_hud)dlsym(h, "cicaa_hud");
         if (!(g_aa_start && g_aa_busy && g_aa_status && g_aa_result)) { g_aa_start = 0; show_step(app, "Unable to start AA"); return true; }
     }
+    hud_session_reset();
     if (g_logs) mkdir(AAP_LOGDIR, 0755);
     g_auto_session = automatic;
     int rc = g_aa_start();
@@ -2651,6 +2917,7 @@ static bool hmi_stop(void* app) {
     if (!poll_join()) return false;
     keys_restore();
     tui_hook_restore();
+    hud_unhook();
     auto_runtime_shutdown();
     if (g_iba_target_live && pthread_self() == g_iba_tid) {
         typedef void (*Dtor)(void*); ((Dtor)iba_a(0x08d6ed6cUL))(g_iba_target); g_iba_target_live = 0;

@@ -524,7 +524,7 @@ int aa_usb_open(aa_log_fn lg, aa_status_fn st, int wait_s, aa_transport_t *t)
     int rc, s, switched = 0, start_failed = 0, asked_s = -1, asked_gen = 0, asks = 0;
     LG = lg;
     take_bus();   /* the autoconnect watcher's connection is closed here, never reused */
-    if (g_conn && dead_restart() != 0) return -1;
+    if (g_conn && dead_restart() != 0) return AA_USB_NO_POWER;
     memset(&cp, 0, sizeof cp);
     cp.vusb = USB_VERSION; cp.vusbd = USBD_VERSION;
     cp.ident = &any; cp.funcs = &funcs; cp.connect_wait = USBD_CONNECT_WAIT;

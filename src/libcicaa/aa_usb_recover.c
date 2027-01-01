@@ -288,16 +288,6 @@ static void hc_quiet(void)
     }
 }
 
-/* Bus mastering back on (io-usb could not be ended: it keeps its controllers). */
-static void hc_master_on(aa_log_fn lg)
-{
-    struct hc_at a;
-    int i;
-    for (i = 0; i < 3; i++)
-        if (hc_find(&kHc[i], &a) != 0 || hc_command(&a, a.cmd | PCI_CMD_MASTER) != 0)
-            lg("USBREC %s: bus mastering not turned on again", kHc[i].name);
-}
-
 /* A reset of each, with bus mastering off: it forgets the old lists. io-usb turns bus mastering on again when it
  * attaches them (PCI_MASTER_ENABLE in its pci_attach_device flags). */
 static int hc_reset_all(aa_log_fn lg)
@@ -391,7 +381,16 @@ void aa_iousb_learn(void)
 
 int aa_iousb_stop(aa_log_fn lg)
 {
-    int pid = io_usb_pid(), h, rc = 0;
+    static int killed;                   /* the io-usb that got SIGKILL and was not gone in time */
+    int pid, h, rc = 0;
+    /* While it is still ending, nothing is touched: no reset, and no second io-usb beside it. Asked by its pid, as
+     * io_usb_pid() may no longer see a dying process. */
+    if (killed && !wait_gone(killed, 50)) {
+        lg("USBREC io-usb (pid %d) is still ending: restart the CIC", killed);
+        return -1;
+    }
+    killed = 0;
+    pid = io_usb_pid();
     if (pid < 0) {
         lg("USBREC cannot look for io-usb: /proc errno %d", errno);
         return -1;
@@ -413,7 +412,10 @@ int aa_iousb_stop(aa_log_fn lg)
     }
     /* No SIGTERM (CarPlay port, bmw-cic-mmi 0c9c3b1): its handler unmaps the controllers' registers while the
      * port thread goes on polling them; that thread faults and the process lingers (tester log 2026-12-23:
-     * "did not end in 4 s", then not even SIGKILL). Bus mastering and interrupts off, then SIGKILL. */
+     * "did not end in 4 s", then not even SIGKILL). Bus mastering and interrupts off, then SIGKILL.
+     * Mastering is never turned back on here: a SIGKILL that has not finished stays pending, and once the process
+     * does end, its memory is freed while OHCI would still write the frame number into it. USB hung already: it
+     * stays off until the CIC restarts. */
     if (hc_master_off(lg) != 0) {
         rc = -1;                         /* a controller could go on writing: leave things as they are */
     } else if (pid > 0) {
@@ -422,8 +424,8 @@ int aa_iousb_stop(aa_log_fn lg)
             lg("USBREC SIGKILL to io-usb (pid %d): errno %d", pid, errno);
             rc = -1;
         } else if (!wait_gone(pid, 3000)) {
-            lg("USBREC io-usb (pid %d) does not go away: its controllers get bus mastering back", pid);
-            hc_master_on(lg);
+            lg("USBREC io-usb (pid %d) does not go away: its controllers stay off, restart the CIC", pid);
+            killed = pid;
             rc = -1;
         }
     }

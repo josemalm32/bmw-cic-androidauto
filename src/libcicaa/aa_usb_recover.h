@@ -13,7 +13,8 @@ int aa_usb_power_log(aa_log_fn lg, const char *when, int only_change);
 void aa_iousb_learn(void);
 /* Ends io-usb with its controllers at rest: bus mastering and interrupts off, SIGKILL (no SIGTERM: see the .c),
  * then a reset of each; also when io-usb is already gone. 0 = gone and the controllers quiet. Every io-usb connection of
- * this process is dead after it: disconnect them before aa_iousb_start(). */
+ * this process is dead after it: disconnect them before aa_iousb_start(). An io-usb that does not end after the SIGKILL
+ * leaves the controllers off: -1, and later calls touch nothing until it is gone. */
 int aa_iousb_stop(aa_log_fn lg);
 /* Starts io-usb as the CIC's starter does and waits for its name. 0 or -1. */
 int aa_iousb_start(aa_log_fn lg);

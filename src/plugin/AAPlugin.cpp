@@ -2131,9 +2131,10 @@ static void aa_poll_body() {
     if (!g_recover_n) g_recover_hidden = 0;
     auto_end(picture);
     snap(g_aa_status(), st, sizeof st);
-    show_step(app, g_user_off ? "AA disconnected" : g_recover_n ? "Reconnecting phone" :
+    /* "No USB power" before the recovery: after an io-usb that was not restarted no further attempt comes. */
+    show_step(app, g_user_off ? "AA disconnected" : str_eq(st, "No USB power") ? "USB off: restart the CIC" :
+                   g_recover_n ? "Reconnecting phone" :
                    str_eq(st, "No phone") ? "Check the phone cable" :
-                   str_eq(st, "No USB power") ? "USB off: restart the CIC" :
                    str_eq(st, "Session ended") ? "AA disconnected" : "Unable to start AA");
     g_aa_polling = 0;
     status_line(app);                  /* Disconnect hidden again */

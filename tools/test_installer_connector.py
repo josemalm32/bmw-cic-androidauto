@@ -33,16 +33,17 @@ with tempfile.TemporaryDirectory() as tmp:
     usb = base/"fs/usb0"; pay = usb/"AAP"; hdd = base/"mnt/hbdebug/aap"
     flash = base/"mnt/EFS_RO/Hmi/data/ro/Plugins/AAP"; shm = base/"dev/shmem"
     ct = base/"mnt/EFS_RO/opt/bin/codingtool"
-    for folder in (pay/"cpldsp", hdd, flash, shm, base/"tmp", ct.parent):
+    for folder in (pay/"cpldsp", pay/"fw", hdd, flash, shm, base/"tmp", ct.parent):
         folder.mkdir(parents=True, exist_ok=True)
     for name in ("dspload", "cpldsp/dspload"):
         (pay/name).write_bytes(helper.encode())
     ct.write_bytes(coding.encode()); ct.chmod(0o755)
-    for name in ("AAPlugin.so","libcicaa.so","libaahmi.so","aadsp","cicaalive","cpldsp/h264blob_2363004.bin","cpldsp/h264blob_2026684.bin"):
+    for name in ("AAPlugin.so","libcicaa.so","libaahmi.so","aadsp","cicaalive","aawireless","cpldsp/h264blob_2363004.bin","cpldsp/h264blob_2026684.bin"):
         (pay/name).write_text("new")
     for name in ("AAPlugin.xml", "AAPlugin.manifest"):
         (pay/name).write_bytes((root/"src/plugin"/name).read_bytes())
     (pay/"cpldsp/hd.on").write_bytes(b"2363004\n")
+    (pay/"fw/rtl8821c_fw.bin").write_bytes(b"fw")
     auto = hdd/"connector_auto.txt"; loaded = shm/"aap.loaded"
     def flash_id():
         t = (flash/"AAPlugin.manifest").read_text()

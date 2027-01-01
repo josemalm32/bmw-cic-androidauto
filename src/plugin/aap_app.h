@@ -59,8 +59,11 @@ enum {
     ACTION_CONNECT = 181, ACTION_LOGS = 204, ACTION_DISCONNECT = 187,
     ACTION_AUDIO = 189, ACTION_AUTO = 191,
     ACTION_NIGHT_FIRST = 192,      /* Day/Night page: 192..195 = AAP_NIGHT_* (car, phone, day, night), then back to page 10 */
+    ACTION_WLAN = 212,             /* the Wi-Fi radio button of the main page */
     MODEL_NIGHT_ON = 232,          /* its four bool models, 232..235 */
     MODEL_NIGHT_TEXT = 249,        /* "Day/Night: <choice>" button, then the four texts 250..253 */
+    MODEL_WLAN_ON = 254,           /* the Wi-Fi radio button: the bool model is the state */
+    MODEL_WLAN_TEXT = 242,         /* its text model: the label of the button */
     MODEL_STATUS = 186, MODEL_AUDIO_ON = 246, MODEL_LOGS_ON = 247, MODEL_AUTO_ON = 248,
     BTN_DISCONNECT = 15,           /* AAPlugin.xml button id of Disconnect */
     MODEL_BTN_FIRST = 240,

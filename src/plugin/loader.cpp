@@ -142,6 +142,7 @@ static void* aap_create(bmw::IDispatcher& dispatcher, const char* name,
     install<ACTION_AUDIO>(app);
     install<ACTION_LOGS>(app);
     install<ACTION_AUTO>(app);
+    install<ACTION_WLAN>(app);
     install<ACTION_NIGHT_FIRST>(app);
     install<ACTION_NIGHT_FIRST + 1>(app);
     install<ACTION_NIGHT_FIRST + 2>(app);

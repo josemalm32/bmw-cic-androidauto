@@ -145,7 +145,7 @@ def build_libcicaa(t, b, mbedtls):
     patched = patched_sources(b, mbedtls)
     srcs = [patched.get(f.name, f) for f in sorted((mbedtls / 'library').glob('*.c'))
             if f.name not in ('net_sockets.c', 'timing.c')]
-    srcs += [SRC / 'libcicaa' / (n + '.c') for n in ('aa_core', 'aa_tls_rx', 'aa_gcm_fast', 'aa_usb_qnx', 'aa_usb_recover', 'cicaa', 'aa_video', 'aa_video_native')]
+    srcs += [SRC / 'libcicaa' / (n + '.c') for n in ('aa_core', 'aa_tls_rx', 'aa_gcm_fast', 'aa_usb_qnx', 'aa_usb_recover', 'aa_wlan', 'cicaa', 'aa_video', 'aa_video_native')]
     objs = []
     cfg = (SRC / 'libcicaa/cicaa_config.h').stat().st_mtime   # mbed TLS objects depend on it
     for f in srcs:
@@ -165,6 +165,64 @@ def build_libcicaa(t, b, mbedtls):
     t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-shared', '-Wl,-z,defs', '-Wl,-soname,libcicaa.so', '-o', lib] + objs + ['-lusbdi', '-lasound', '-lc'])
     t.run('ntosh-strip', ['--strip-unneeded', lib])
     return lib
+
+
+def third_party_sources(lib):
+    """The files of third_party/<lib> the build compiles, as third_party/sources.txt lists them."""
+    srcs = []
+    for line in (ROOT / 'third_party/sources.txt').read_text().splitlines():
+        f = line.split()
+        if len(f) == 2 and not f[0].startswith('#') and f[0] == lib:
+            srcs.append(ROOT / 'third_party' / lib / f[1])
+    missing = [s for s in srcs if not s.is_file()]
+    if not srcs or missing:
+        raise SystemExit(f'third_party/{lib}: {"no files listed" if not srcs else f"missing {missing[0]}"} '
+                         '(git submodule update --init?)')
+    return srcs
+
+
+def build_aawireless(t, b, mbedtls):
+    """The wireless helper: the dongle, the access point, the Bluetooth link and the
+    wireless projection protocol.
+
+    It is a separate program because the session and the radio are under different
+    licenses: the session stays with the plugin, the radio comes from the CarPlay
+    port. The two talk through shared memory (src/common/aa_wlan_link.h).
+    """
+    obj = b / 'obj'
+    obj.mkdir(parents=True, exist_ok=True)
+    lwip = ROOT / 'third_party' / 'lwip'
+    inc = ['-I' + str(SRC / 'common'), '-I' + str(SRC / 'wireless'), '-I' + str(SRC / 'bt'),
+           '-I' + str(SRC / 'net'), '-I' + str(SRC / 'lwip_port'),
+           '-I' + str(lwip / 'src/include'), '-I' + str(mbedtls / 'include'),
+           '-I' + str(mbedtls / 'library')]
+    flags = ['-m4', '-ml', '-std=gnu99', '-D_QNX_SOURCE', '-Os', '-Wall',
+             # The helper's own mbed TLS configuration: the crypto the radio needs
+             # (AES, HMAC-SHA1, the DRBG) and none of the TLS, and the entropy of
+             # the CIC, which has no /dev/random.
+             '-DMBEDTLS_USER_CONFIG_FILE=<wl_mbedtls_config.h>'] + inc
+    srcs = []
+    srcs += third_party_sources('lwip')
+    srcs += [SRC / 'lwip_port' / 'sys_arch.c']
+    srcs += sorted((SRC / 'wireless').glob('*.c'))
+    srcs += sorted((SRC / 'bt').glob('*.c'))
+    srcs += sorted((SRC / 'net').glob('*.c'))
+    srcs += [SRC / 'common' / 'wl_log.c']
+    # mbed TLS with the configuration above: the whole library is compiled, and
+    # what that configuration leaves out compiles to nothing.
+    srcs += [f for f in sorted((mbedtls / 'library').glob('*.c'))
+             if f.name not in ('net_sockets.c', 'timing.c')]
+    objs = []
+    for f in srcs:
+        o = obj / ('aw_' + f.stem + '.o')
+        t.run('ntosh-gcc-3.3.5', flags + ['-c', f, '-o', o], quiet=True)
+        objs.append(o)
+    exe = b / 'aawireless'
+    # The USB client API runs on the car: the target carries the library, the car
+    # carries the one that is loaded.
+    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-o', exe] + objs + ['-lusbdi', '-lc'])
+    t.run('ntosh-strip', ['--strip-unneeded', exe])
+    return exe
 
 
 def build_cicaalive(t, b):
@@ -383,6 +441,7 @@ def main():
         'dspload': build_dspload(t, b),
         'aadsp': build_aadsp(t, b),
         'aapsplash': build_aapsplash(t, b),
+        'aawireless': build_aawireless(t, b, mbedtls),
         'AAPlugin.so': build_plugin(t, b),
         'libaahmi.so': b / 'libaahmi.so',
     }
@@ -396,6 +455,13 @@ def main():
         package_binary(t, path, pay / name)
         print(f'  {name:14s} {(pay / name).stat().st_size:8d} bytes')
     shutil.copyfile(b / 'texts.bin', pay / 'texts.bin')
+    # The firmware of the dongle (Realtek's): the Wi-Fi firmware and the Bluetooth
+    # patchram. The helper reads them from the disk of the car.
+    fw = pay / 'fw'
+    fw.mkdir()
+    for f in sorted((ROOT / 'fw').glob('*.bin')):
+        shutil.copyfile(f, fw / f.name)
+        print(f'  fw/{f.name:24s} {f.stat().st_size:8d} bytes')
     for name in ('AAPlugin.xml', 'AAPlugin.manifest'):
         shutil.copyfile(SRC / 'plugin' / name, pay / name)   # as the CarPlay port: compacted ones lost the menu (car 2026-12-20)
     # The DSP decoder: src/c64avc (the CarPlay port's c64avc + our CAVLC), linked into the DVD DSP image by the

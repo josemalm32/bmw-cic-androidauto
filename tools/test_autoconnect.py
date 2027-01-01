@@ -40,9 +40,19 @@ static void dsess_apply(){}
 static int idle(){return pressure ? 1 : now/2;}
 static int watch(int arm){if(arm==1)++watch_calls;return arm?token:0;}
 static void* dlopen(const char*,int){return &app;}
+/* the Wi-Fi helper of the plugin: the loop below only needs to know that the
+ * state of the helper does not change here */
+static unsigned wlan_helper_state(){return 0;}
+static void wlan_ui_refresh(){}
+static volatile int g_wlan_state_new;
+/* the state of the helper: the phone is not on the line here, so the plugin
+ * does not start a session by itself */
+static volatile unsigned g_wlan_state;
+#define AA_WLAN_PHONE_IN 3
 static void* dlsym(void*,const char* n){return !strcmp(n,"cicaa_watch")?(void*)watch:(void*)idle;}
 """ + s[s.index("#define AA_USB_NODE"):s.index("static volatile int g_ptt_state")] + r"""
-static bool connect_aa(bmw::PluginApp*,int automatic){assert(automatic);++run;g_aa_polling=1;return true;}
+static int last_automatic;
+static bool connect_aa(bmw::PluginApp*,int automatic){last_automatic=automatic;++run;g_aa_polling=1;return true;}
 static int clamp_reads; static void clamp_read(){++clamp_reads;}
 int main(){
     AaAuto a;
@@ -124,6 +134,17 @@ int main(){
     assert(run==1 && w.blocked);
     /* a start that went well clears both */
     auto_end(1);aux_tick();assert(!mark && !retry);
+    /* the phone is on the line over the air: the session starts by itself, so
+     * that the head unit answers the phone while it waits */
+    g_aa_polling=0;run=0;g_wlan_state=AA_WLAN_PHONE_IN;
+    aux_tick();
+    assert(run==1 && g_aa_polling);
+    /* the wireless start is not the one of the autoconnect: that one belongs
+     * to the cable and to its marks */
+    assert(last_automatic==0);
+    /* and it does not start again while it runs */
+    run=0;aux_tick();assert(run==0);
+    g_aa_polling=0;g_wlan_state=0;
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

@@ -26,6 +26,7 @@
 #include "aa_core.h"
 #include "aa_usb.h"
 #include "aa_usb_recover.h"
+#include "aa_wlan.h"
 #include "cic_entropy.h"
 #include "aap_paths.h"
 #include "aap_alog.h"
@@ -197,21 +198,34 @@ static void *worker(void *arg)
         extern int g_aa_stale_frames;
         extern int g_aa_lost;
         int tries;
+        /* Two ways to the phone: the USB cable, or the wireless link. The plugin
+         * puts the flag file there when it starts the wireless helper. */
+        int wireless = access(AAP_WLAN, F_OK) == 0;
         g_aa_lost = 0;
+        st(wireless ? "Waiting for the phone on Wi-Fi..." : "Waiting for phone on USB...");
         for (tries = 0; tries < 2; ++tries) {
             g_aa_stale_frames = 0;
-            int opened = aa_usb_open(lg, st, 30, &t);
-            /* Up to three: after a session without a goodbye, a phone that does not answer, io-usb restarted. */
-            int again;
-            for (again = 0; opened == AA_USB_WAS_RESET && again < 3; ++again) {
-                aa_usb_close();
-                sleep(3);
+            int opened;
+            if (wireless) {
+                opened = aa_wlan_open(lg, 30, &t) == 0 ? 0 : -1;
+            } else {
                 opened = aa_usb_open(lg, st, 30, &t);
+                /* Up to three: after a session without a goodbye, a phone that does not answer, io-usb restarted. */
+                int again;
+                for (again = 0; opened == AA_USB_WAS_RESET && again < 3; ++again) {
+                    aa_usb_close();
+                    sleep(3);
+                    opened = aa_usb_open(lg, st, 30, &t);
+                }
             }
             if (opened != 0) {
-                snprintf(g_result, sizeof g_result, "no Android Auto phone detected");
-                st(opened == AA_USB_NO_POWER ? "No USB power" : "No phone");
-                aa_usb_close();
+                snprintf(g_result, sizeof g_result, wireless ? "no phone on the wireless link"
+                                                              : "no Android Auto phone detected");
+                st(wireless ? "No phone" : (opened == AA_USB_NO_POWER ? "No USB power" : "No phone"));
+                if (wireless)
+                    aa_wlan_close(&t);
+                else
+                    aa_usb_close();
                 break;
             }
             stage = aa_session(&t, &pki, lg, st, sum, sizeof sum);
@@ -219,7 +233,7 @@ static void *worker(void *arg)
             /* V61 (issue 45): no version answer or no TLS, and frames of an old session seen:
                the phone is stuck in the session that broke. USB reset of the phone and one
                more attempt (it enumerates again and starts AA afresh). */
-            if (tries == 0 && stage <= 1 && g_aa_stale_frames > 0) {
+            if (!wireless && tries == 0 && stage <= 1 && g_aa_stale_frames > 0) {
                 lg("V61 phone stuck in an old session (%d stale frames) -> USB reset, retry", g_aa_stale_frames);
                 st("AA: resetting the phone's USB");
                 aa_usb_reset();
@@ -228,7 +242,10 @@ static void *worker(void *arg)
                 continue;
             }
             st(stage >= 7 ? "Session ended" : "Session ended with error");
-            aa_usb_close();
+            if (wireless)
+                aa_wlan_close(&t);
+            else
+                aa_usb_close();
             break;
         }
     }

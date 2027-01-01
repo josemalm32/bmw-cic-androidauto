@@ -105,6 +105,10 @@ stuck = r"""
 #define WNOHANG 64
 #define AAP_STOP "stop"
 #define AAP_PARK_FLAG "park"
+/* the wireless mode: the plugin asks for the flag file when it maps the status
+ * of the session */
+#define AAP_WLAN "wlan"
+static int file_exists(const char*) { return 0; }
 #define open(...) (-1)
 #define unlink(x) ((void)0)
 #define nanosleep(a,b) ((void)0)

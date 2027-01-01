@@ -61,16 +61,17 @@ with tempfile.TemporaryDirectory() as tmp:
     hdd = base / "mnt/hbdebug/aap"
     flash = base / "mnt/EFS_RO/Hmi/data/ro/Plugins/AAP"
     alt = base / "mnt/hbuser/f30/ro/Plugins/AAP"
-    for folder in (pay/"cpldsp", hdd/"logs", flash, alt, base/"tmp", base/"dev/shmem"):
+    for folder in (pay/"cpldsp", pay/"fw", hdd/"logs", flash, alt, base/"tmp", base/"dev/shmem"):
         folder.mkdir(parents=True)
     for name in ("dspload", "cpldsp/dspload"):
         (pay/name).write_bytes(helper.encode())
-    for name in ("AAPlugin.so","libcicaa.so","libaahmi.so","aadsp","cicaalive","cpldsp/h264blob_2363004.bin"):
+    for name in ("AAPlugin.so","libcicaa.so","libaahmi.so","aadsp","cicaalive","aawireless","cpldsp/h264blob_2363004.bin"):
         (pay/name).write_text("new")
     for name in ("AAPlugin.xml", "AAPlugin.manifest"):
         (pay/name).write_bytes(compact_descriptor(root/"src/plugin"/name))
     (usb/"connector.txt").write_bytes(b"124\r\n")
     (pay/"cpldsp/hd.on").write_bytes(b"2363004\n")
+    (pay/"fw/rtl8821c_fw.bin").write_bytes(b"fw")
     (hdd/"logs/plugin.log").write_text("first")
     for folder in (flash,alt):
         for name in ("AAPlugin.xml","AAPlugin.manifest"):
@@ -102,6 +103,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert (folder/"AAPlugin.xml").read_text()=="old"
         assert not (base/"reboots").exists()
     assert (usb/"AALOGS/1/plugin.log").read_text()=="first"
+
     # Simulate power loss after replacing the library but before committing.
     prev=hdd/".install-prev"
     (prev/"pending").touch()
@@ -180,4 +182,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (hdd/"libcicaa.so").read_text()=="newest" and (hdd/"logs/cicaa.log").read_text()=="hangs"
     assert (base/"reboots").read_text().splitlines()==["reboot"]*5
     (base/"release").touch(); time.sleep(1)
+
+    # A stick that asks for the logs only: the logs are copied, nothing is
+    # installed, the flash is not touched and the car does not reboot.
+    (usb/"AAPLOGS").write_text("")
+    (hdd/"logs/aawireless.log").write_text("radio")
+    before = (flash/"AAPlugin.so").read_text()
+    reboots_before = (base/"reboots").read_text() if (base/"reboots").exists() else ""
+    log = run("",0)
+    assert "LOGS_ONLY: DONE" in log, log
+    got = [f for f in (usb/"AALOGS").glob("*/aawireless.log")]
+    assert len(got)==1 and got[0].read_text()=="radio", got
+    assert (hdd/"logs/aawireless.log").read_text()=="radio"   # kept on the car
+    assert (flash/"AAPlugin.so").read_text()==before          # nothing installed
+    reboots_after = (base/"reboots").read_text() if (base/"reboots").exists() else ""
+    assert reboots_after==reboots_before                      # no reboot
+
 print("PASS rollback, recovery, connector, logs, failed reboot retry, repeat install, full disk, hanging log copy")
+print("PASS rollback, recovery, connector, logs, failed reboot retry, repeat install, logs only")

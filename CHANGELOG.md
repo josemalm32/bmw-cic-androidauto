@@ -1,5 +1,52 @@
 # Changelog
 
+## 1.2.0-dev
+
+The wireless branch (`wireless-draft`). A new capability, so a new minor number.
+The suffix says that it is a work in progress: it is tested in a car, not released.
+
+### New features
+
+- **Wireless Android Auto.** The phone finds the car over Bluetooth, joins the 5 GHz
+  access point of the car and connects over TCP; the AA session then runs exactly as
+  it runs over the cable. The Wi-Fi button on the plugin page starts it. Needs a
+  USB Wi-Fi and Bluetooth dongle with the Realtek RTL8821CU (the TP-Link Archer
+  T2UB Nano), in the glovebox port.
+- **The radio stack** comes from the CarPlay port: the RTL8821CU driver, the access
+  point, the Bluetooth stack, lwIP and the DHCP server.
+- **The wireless helper** (`aawireless`) is a program of its own: the radio and the
+  session are under different licenses, so they are two processes that talk through
+  shared memory.
+- **`docs/BUILDING.md`**: the two toolchains, the certificate and the commands.
+
+### Fixes
+
+- **The send of the wireless transport** waits for room in the shared memory when
+  the phone reads slower than the session writes. It failed the session instead.
+- **The send of the wireless transport** refuses to write when the phone has gone,
+  as the transport of the USB cable does.
+- **The helper goes with the plugin**: it held the dongle and the plugin never
+  stopped it, so a second instance of the plugin found the dongle busy.
+- **The helper stays up when the phone goes.** It ended with the first connection,
+  the plugin still thought it was running, and the Wi-Fi button did nothing
+  afterwards. The radio now waits for the next phone, and the plugin starts a new
+  helper when the old one gave up.
+- **The session leaves the state of the link to the helper.** It wrote that the
+  phone was gone when it closed, and the helper took that for the end of the
+  connection.
+- **The answer to a ping carries the whole timestamp.** It was cut to 32 bits, and
+  the phone would not have recognised its own ping.
+- **A frame that does not fit is an error and not a silent loss.** The parser
+  stayed out of step without saying so.
+- **The label of the Wi-Fi button** was written to the model of the AA Audio
+  button.
+
+### Standards
+
+- The new code is held to MISRA C:2012 as far as it is reachable in this project,
+  runs under the address and undefined behaviour sanitizers, and has three fuzzers
+  over the parsers that read what the phone sends.
+
 ## 1.1.4
 
 ### New features

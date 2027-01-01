@@ -136,8 +136,11 @@ static void pb_msg(pb_t *p, int f, const pb_t *m) { pb_bytes(p, f, m->b, m->n); 
 static int bio_send(void *ctx, const unsigned char *b, size_t n)
 {
     aa_t *a = (aa_t *)ctx;
-    if (a->tout_n + n > sizeof a->tout) n = sizeof a->tout - a->tout_n;
-    if (!n) return MBEDTLS_ERR_SSL_WANT_WRITE;
+    /* The buffer must take the whole message: half a TLS record is a broken
+     * record. The library asks again when it cannot write, and the caller
+     * empties the buffer before it comes back. */
+    if (a->tout_n + n > sizeof a->tout) return MBEDTLS_ERR_SSL_WANT_WRITE;
+    if (!n) return 0;
     memcpy(a->tout + a->tout_n, b, n);
     a->tout_n += n;
     return (int)n;
@@ -153,17 +156,20 @@ static int bio_recv(void *ctx, unsigned char *b, size_t n)
     if (a->tin_r == a->tin_w) a->tin_r = a->tin_w = 0;
     return (int)n;
 }
-static void tin_push(aa_t *a, const unsigned char *p, size_t n)
+/* Puts the bytes of the phone into the TLS input. The buffer must take them
+ * all: half a TLS record is a broken record. */
+static int tin_push(aa_t *a, const unsigned char *p, size_t n)
 {
     if (a->tin_r) {
         memmove(a->tin, a->tin + a->tin_r, a->tin_w - a->tin_r);
         a->mv_tin += a->tin_w - a->tin_r;
         a->tin_w -= a->tin_r; a->tin_r = 0;
     }
-    if (a->tin_w + n > sizeof a->tin) n = sizeof a->tin - a->tin_w;
+    if (a->tin_w + n > sizeof a->tin) return -1;
     memcpy(a->tin + a->tin_w, p, n);
     a->mv_tin += n;
     a->tin_w += n;
+    return 0;
 }
 
 /* ---------------- frame I/O ---------------- */
@@ -1197,27 +1203,49 @@ int aa_session(aa_transport_t *t, const aa_pki_t *pki, aa_log_fn lg, aa_status_f
     if ((rc = mbedtls_ssl_conf_own_cert(&cfg, &crt, &key))) { lg("AA own cert -0x%04x", -rc); goto out; }
     if ((rc = mbedtls_ssl_setup(&ssl, &cfg))) { lg("AA ssl setup -0x%04x", -rc); goto out; }
     mbedtls_ssl_set_bio(&ssl, a, bio_send, bio_recv, 0);
-    for (i = 0; i < 60; ++i) {
-        rc = mbedtls_ssl_handshake(&ssl);
-        if (a->tout_n) {
-            lg("AA tx SSL_HANDSHAKE %u bytes", (unsigned)a->tout_n);
-            if (send_msg(a, CH_CONTROL, 0, M_SSL, a->tout, a->tout_n)) { lg("AA send ssl failed"); goto out; }
-            a->tout_n = 0;
-        }
-        if (rc == 0) break;
-        if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) {
-            mbedtls_strerror(rc, e, sizeof e);
-            lg("AA TLS FAIL -0x%04x %s (phone alert = HU certificate rejected?)", -rc, e);
-            snprintf(summary, sn, "version OK, TLS failed -0x%04x", -rc);
-            goto out;
-        }
-        if (rc == MBEDTLS_ERR_SSL_WANT_READ) {
-            int r = read_msg(a, 8000);
-            if (r != 1) { lg("AA TLS waiting phone rc=%d", r); snprintf(summary, sn, "version OK, TLS no response"); goto out; }
-            if (a->msgn >= 2 && ((a->msg[0] << 8) | a->msg[1]) == M_SSL) {
-                lg("AA rx SSL_HANDSHAKE %u bytes", (unsigned)(a->msgn - 2));
-                tin_push(a, a->msg + 2, a->msgn - 2);
-            } else hexline(a, "AA rx (no SSL) ", a->msg, a->msgn);
+    /* The phone has answered the version request, so it is there: a silence
+     * while the handshake waits for it is a slow phone, not a gone one. The
+     * wait is bounded, so that a phone that never answers does not hold the
+     * session for ever. */
+    {
+        unsigned long long tls_until = mono_us() + 20000000ULL;
+        for (i = 0; i < 60; ++i) {
+            rc = mbedtls_ssl_handshake(&ssl);
+            if (a->tout_n) {
+                lg("AA tx SSL_HANDSHAKE %u bytes", (unsigned)a->tout_n);
+                if (send_msg(a, CH_CONTROL, 0, M_SSL, a->tout, a->tout_n)) { lg("AA send ssl failed"); goto out; }
+                a->tout_n = 0;
+            }
+            if (rc == 0) break;
+            if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) {
+                mbedtls_strerror(rc, e, sizeof e);
+                lg("AA TLS FAIL -0x%04x %s (phone alert = HU certificate rejected?)", -rc, e);
+                snprintf(summary, sn, "version OK, TLS failed -0x%04x", -rc);
+                goto out;
+            }
+            if (rc == MBEDTLS_ERR_SSL_WANT_READ) {
+                int r = read_msg(a, 8000);
+                if (r == 0) {
+                    /* Nothing came in time: the handshake waits for the phone,
+                     * and the phone is slow. */
+                    if (mono_us() >= tls_until) {
+                        lg("AA TLS waiting phone: no answer");
+                        snprintf(summary, sn, "version OK, TLS no response");
+                        goto out;
+                    }
+                    lg("AA TLS waiting for the phone");
+                    continue;
+                }
+                if (r != 1) { lg("AA TLS waiting phone rc=%d", r); snprintf(summary, sn, "version OK, TLS no response"); goto out; }
+                if (a->msgn >= 2 && ((a->msg[0] << 8) | a->msg[1]) == M_SSL) {
+                    lg("AA rx SSL_HANDSHAKE %u bytes", (unsigned)(a->msgn - 2));
+                    if (tin_push(a, a->msg + 2, a->msgn - 2) != 0) {
+                        lg("AA TLS input overflow: the phone sent too much at once");
+                        snprintf(summary, sn, "version OK, TLS input overflow");
+                        goto out;
+                    }
+                } else hexline(a, "AA rx (no SSL) ", a->msg, a->msgn);
+            }
         }
     }
     if (rc != 0) { lg("AA TLS did not finish"); goto out; }

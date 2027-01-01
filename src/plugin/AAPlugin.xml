@@ -35,6 +35,7 @@
         </actions>
       </combinedAction>
       <hmiAction id="196" target="20" />
+      <raAction id="212" />
     </actions>
     <models>
       <raBoolModel id="246" value="FALSE" />
@@ -44,12 +45,14 @@
       <raBoolModel id="233" value="TRUE" />
       <raBoolModel id="234" value="FALSE" />
       <raBoolModel id="235" value="FALSE" />
+      <raBoolModel id="254" value="FALSE" />
       <raDataModel id="186" />
       <raDataModel id="240" />
       <raDataModel id="241" />
       <raDataModel id="243" />
       <raDataModel id="244" />
       <raDataModel id="245" />
+      <raDataModel id="242" />
       <raDataModel id="249" />
       <raDataModel id="250" />
       <raDataModel id="251" />
@@ -67,6 +70,7 @@
           <radiobutton id="14" action="204" text="Logging" model="247" textModel="244" />
           <radiobutton id="17" action="191" text="Autoconnect" model="248" textModel="245" />
           <button id="18" action="196" text="Day/Night" model="249" />
+          <radiobutton id="19" action="212" text="Wi-Fi" model="254" textModel="242" />
           <label id="13" text="" model="186" />
         </components>
       </hmiState>
